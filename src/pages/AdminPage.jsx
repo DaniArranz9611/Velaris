@@ -1,320 +1,241 @@
-import { useEffect, useState } from 'react'
-import { ShieldCheck, UserPlus, Trash2, XCircle } from 'lucide-react'
+import { useState } from 'react'
+import { Navigate } from 'react-router-dom'
+import { ShieldCheck, UserPlus, Trash2, Mail, ChevronDown, Crown } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
-import Layout from '../components/Layout'
+import { q, useDatos, useTiempoReal } from '../lib/datos'
+import { relativo } from '../lib/formato'
+import { Avatar, Cabecera, Campo, ErrorCarga, Esqueleto, Hoja, Interruptor, useConfirmar, useToast } from '../components/ui'
 
+// "notificaciones" existe en la base pero no tiene ninguna función todavía: no se muestra.
 const MODULOS = [
-  { clave: 'lecturas', etiqueta: 'Libros y club' },
+  { clave: 'lecturas', etiqueta: 'Libros' },
   { clave: 'eventos', etiqueta: 'Eventos' },
-  { clave: 'contabilidad', etiqueta: 'Contabilidad' },
-  { clave: 'encuestas', etiqueta: 'Encuestas' },
-  { clave: 'notificaciones', etiqueta: 'Notificaciones' }
+  { clave: 'contabilidad', etiqueta: 'Cuentas' },
+  { clave: 'encuestas', etiqueta: 'Encuestas' }
 ]
 const NIVELES = [
-  { valor: 'ninguno', etiqueta: 'Sin acceso (oculto)' },
-  { valor: 'ver', etiqueta: 'Solo ver' },
-  { valor: 'editar', etiqueta: 'Puede crear/editar' },
-  { valor: 'administrar', etiqueta: 'Administra todo' }
+  { valor: 'ninguno', etiqueta: 'Sin acceso' },
+  { valor: 'ver', etiqueta: 'Ver' },
+  { valor: 'editar', etiqueta: 'Crear y editar' },
+  { valor: 'administrar', etiqueta: 'Administrar' }
 ]
+const INVITACION_VACIA = { email: '', es_admin_global: false, lecturas: 'ver', eventos: 'ver', contabilidad: 'ver', encuestas: 'ver' }
 
 export default function AdminPage() {
-  const { perfil } = usePerfil()
-  const [integrantes, setIntegrantes] = useState([])
-  const [permisos, setPermisos] = useState([])
-  const [invitaciones, setInvitaciones] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const { perfil, esAdmin } = usePerfil()
+  const toast = useToast()
+  const confirmar = useConfirmar()
+  const [invitacion, setInvitacion] = useState(null)
+  const [abierta, setAbierta] = useState(null)
 
-  const [emailInvitar, setEmailInvitar] = useState('')
-  const [adminInvitar, setAdminInvitar] = useState(false)
-  const [nivelesInvitar, setNivelesInvitar] = useState({
-    contabilidad: 'ver',
-    lecturas: 'ver',
-    eventos: 'ver',
-    notificaciones: 'ver',
-    encuestas: 'ver'
-  })
-
-  async function cargar() {
-    setLoading(true)
-    const [
-      { data: perfilesData, error: e1 },
-      { data: permisosData, error: e2 },
-      { data: invitacionesData, error: e3 }
-    ] = await Promise.all([
-      supabase.from('perfiles').select('*').order('nombre'),
-      supabase.from('permisos_modulo').select('*'),
-      supabase.from('invitaciones').select('*').order('created_at', { ascending: false })
+  const { datos, cargando, error, recargar } = useDatos(async () => {
+    const [integrantes, permisos, invitaciones] = await Promise.all([
+      q(supabase.from('perfiles').select('*').order('nombre')),
+      q(supabase.from('permisos_modulo').select('*')),
+      q(supabase.from('invitaciones').select('*').order('created_at', { ascending: false }))
     ])
-
-    if (e1 || e2 || e3) {
-      setError((e1 || e2 || e3).message)
-    } else {
-      setIntegrantes(perfilesData)
-      setPermisos(permisosData)
-      setInvitaciones(invitacionesData ?? [])
-    }
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    cargar()
-
-    const canal = supabase
-      .channel('admin-panel')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, () => cargar())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'permisos_modulo' }, () => cargar())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'invitaciones' }, () => cargar())
-      .subscribe()
-
-    return () => {
-      supabase.removeChannel(canal)
-    }
+    return { integrantes, permisos, invitaciones }
   }, [])
 
-  function nivelDe(integranteId, modulo) {
-    return permisos.find((p) => p.integrante_id === integranteId && p.modulo === modulo)?.nivel ?? 'ver'
+  useTiempoReal('admin', ['perfiles', 'permisos_modulo', 'invitaciones'], recargar)
+
+  if (!esAdmin) return <Navigate to="/dashboard" replace />
+
+  const nivelDe = (id, modulo) => datos?.permisos.find((p) => p.integrante_id === id && p.modulo === modulo)?.nivel ?? 'ver'
+
+  async function cambiarNivel(id, modulo, nivel) {
+    const { error } = await supabase.from('permisos_modulo').upsert({ integrante_id: id, modulo, nivel }, { onConflict: 'integrante_id,modulo' })
+    if (error) return toast.error(error)
+    toast.ok('Permiso actualizado')
+    recargar()
   }
 
-  async function cambiarNivel(integranteId, modulo, nivel) {
-    setError('')
-    const { error } = await supabase
-      .from('permisos_modulo')
-      .upsert({ integrante_id: integranteId, modulo, nivel }, { onConflict: 'integrante_id,modulo' })
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-
-    cargar()
-  }
-
-  async function cambiarAdminGlobal(integranteId, esAdmin) {
-    setError('')
-    const { error } = await supabase
-      .from('perfiles')
-      .update({ es_admin_global: esAdmin })
-      .eq('id', integranteId)
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-
-    cargar()
-  }
-
-  async function invitar(event) {
-    event.preventDefault()
-    setError('')
-
-    const { data, error } = await supabase
-      .from('invitaciones')
-      .upsert(
-        {
-          email: emailInvitar.trim().toLowerCase(),
-          es_admin_global: adminInvitar,
-          nivel_contabilidad: nivelesInvitar.contabilidad,
-          nivel_lecturas: nivelesInvitar.lecturas,
-          nivel_eventos: nivelesInvitar.eventos,
-          nivel_notificaciones: nivelesInvitar.notificaciones,
-          nivel_encuestas: nivelesInvitar.encuestas,
-          invitado_por: perfil.id
-        },
-        { onConflict: 'email' }
-      )
-      .select()
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-
-    if (!data || data.length === 0) {
-      setError(
-        'No se pudo guardar la invitación (permiso denegado). Ejecutá de nuevo sql/02_reparacion_y_avance.sql en Supabase.'
-      )
-      return
-    }
-
-    setEmailInvitar('')
-    setAdminInvitar(false)
-    setNivelesInvitar({
-      contabilidad: 'ver',
-      lecturas: 'ver',
-      eventos: 'ver',
-      notificaciones: 'ver',
-      encuestas: 'ver'
+  async function cambiarAdmin(m, valor) {
+    const ok = await confirmar({
+      titulo: valor ? `¿Hacer administradora a ${m.nombre}?` : `¿Quitarle la administración a ${m.nombre}?`,
+      mensaje: valor ? 'Va a tener control total sobre todo el club, incluidas las cuentas y los permisos.' : undefined,
+      aceptar: valor ? 'Hacer admin' : 'Quitar',
+      peligro: !valor
     })
-    cargar()
+    if (!ok) return
+    const { error } = await supabase.from('perfiles').update({ es_admin_global: valor }).eq('id', m.id)
+    if (error) return toast.error(error)
+    recargar()
+  }
+
+  async function eliminar(m) {
+    const ok = await confirmar({
+      titulo: `¿Quitar a ${m.nombre} del club?`,
+      mensaje: 'Pierde el acceso a la app y se borran sus reseñas, teorías, avances, lista de deseados y su historial de pagos de cuotas. Los movimientos de la caja (y el saldo) no cambian. Si la volvés a invitar, entra con un perfil nuevo.'
+    })
+    if (!ok) return
+    const { data, error } = await supabase.from('perfiles').delete().eq('id', m.id).select('id')
+    if (error) return toast.error(error)
+    if (!data?.length) return toast.error('No se pudo quitar (sin permiso).')
+    toast.ok(`${m.nombre} ya no forma parte del club`)
+    recargar()
+  }
+
+  async function invitar(e) {
+    e.preventDefault()
+    const inv = invitacion
+    const { error } = await supabase.from('invitaciones').upsert(
+      {
+        email: inv.email.trim().toLowerCase(),
+        es_admin_global: inv.es_admin_global,
+        nivel_lecturas: inv.lecturas,
+        nivel_eventos: inv.eventos,
+        nivel_contabilidad: inv.contabilidad,
+        nivel_encuestas: inv.encuestas,
+        nivel_notificaciones: 'ver',
+        invitado_por: perfil.id
+      },
+      { onConflict: 'email' }
+    )
+    if (error) return toast.error(error)
+    toast.ok('Invitación guardada. Avisale que entre a la app con ese email.')
+    setInvitacion(null)
+    recargar()
   }
 
   async function cancelarInvitacion(email) {
-    await supabase.from('invitaciones').delete().eq('email', email)
-    cargar()
-  }
-
-  async function eliminarIntegrante(integranteId, nombre) {
-    if (integranteId === perfil.id) {
-      setError('No podés eliminarte a vos misma.')
-      return
-    }
-    if (!confirm(`¿Quitar a ${nombre} del club? Va a perder el acceso a la app.`)) return
-
-    setError('')
-    const { data, error } = await supabase
-      .from('perfiles')
-      .delete()
-      .eq('id', integranteId)
-      .select()
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-
-    if (!data || data.length === 0) {
-      setError(
-        'No se pudo eliminar (falta permiso en la base de datos). Ejecutá de nuevo sql/02_reparacion_y_avance.sql en Supabase.'
-      )
-      return
-    }
-
-    cargar()
-  }
-
-  if (!perfil?.es_admin_global) {
-    return (
-      <Layout>
-        <p>No tenés acceso a esta sección.</p>
-      </Layout>
-    )
-  }
-
-  if (loading) {
-    return (
-      <Layout>
-        <p>Cargando...</p>
-      </Layout>
-    )
+    const { error } = await supabase.from('invitaciones').delete().eq('email', email)
+    if (error) return toast.error(error)
+    recargar()
   }
 
   return (
-    <Layout>
-    <div className="page">
-      <h1><ShieldCheck size={22} /> Administración de permisos</h1>
-      {error && <p className="error">{error}</p>}
+    <div className="pagina">
+      <Cabecera
+        icono={ShieldCheck}
+        titulo="Administración"
+        subtitulo="Integrantes y permisos"
+        accion={
+          <button className="btn btn-primario btn-chico" onClick={() => setInvitacion({ ...INVITACION_VACIA })}>
+            <UserPlus size={16} /> Invitar
+          </button>
+        }
+      />
 
-      <div className="card">
-        <h2 className="mes-titulo"><UserPlus size={16} /> Invitar nueva integrante</h2>
-        <p className="vacio">
-          Ingresá su email y el rol que va a tener. Cuando esa persona entre por primera vez con el
-          enlace mágico, se le va a asignar automáticamente.
-        </p>
-        <form onSubmit={invitar} className="form-inline">
-          <input
-            type="email"
-            placeholder="email@ejemplo.com"
-            value={emailInvitar}
-            onChange={(e) => setEmailInvitar(e.target.value)}
-            required
-          />
-          <label className="resena-form label">
-            <input
-              type="checkbox"
-              checked={adminInvitar}
-              onChange={(e) => setAdminInvitar(e.target.checked)}
-            />
-            {' '}Admin global (control total)
-          </label>
-          {!adminInvitar &&
-            MODULOS.map((modulo) => (
-              <label key={modulo.clave} className="invitar-modulo">
-                {modulo.etiqueta}
-                <select
-                  value={nivelesInvitar[modulo.clave]}
-                  onChange={(e) =>
-                    setNivelesInvitar((prev) => ({ ...prev, [modulo.clave]: e.target.value }))
-                  }
-                >
-                  {NIVELES.map((nivel) => (
-                    <option key={nivel.valor} value={nivel.valor}>
-                      {nivel.etiqueta}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-          <button type="submit"><UserPlus size={16} /> Invitar</button>
-        </form>
+      {error && <ErrorCarga mensaje={error} onReintentar={recargar} />}
 
-        {invitaciones.length > 0 && (
-          <div className="invitaciones-pendientes">
-            <h3 className="mes-titulo">Invitaciones pendientes</h3>
-            <ul className="lista">
-              {invitaciones.map((inv) => (
-                <li key={inv.email} className="resena-item">
-                  <strong>{inv.email}</strong>
-                  <span> — {inv.es_admin_global ? 'Admin global' : 'rol asignado'}</span>
-                  <button className="btn-link" onClick={() => cancelarInvitacion(inv.email)}>
-                    <XCircle size={14} /> Cancelar
+      {cargando ? (
+        <Esqueleto filas={4} alto={60} />
+      ) : !datos ? null : (
+        <>
+          {datos.invitaciones.length > 0 && (
+            <section className="tarjeta">
+              <div className="tarjeta-etiqueta">
+                <Mail size={15} /> Invitaciones pendientes
+              </div>
+              <ul className="lista-simple">
+                {datos.invitaciones.map((inv) => (
+                  <li key={inv.email} className="fila-enlace">
+                    <span className="fila-texto">
+                      <strong>{inv.email}</strong>
+                      <span className="texto-suave texto-chico">
+                        {inv.es_admin_global ? 'Administradora' : 'Integrante'} · {relativo(inv.created_at)}
+                      </span>
+                    </span>
+                    <button className="btn btn-chico btn-secundario" onClick={() => cancelarInvitacion(inv.email)}>
+                      Cancelar
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <ul className="tarjeta tarjeta-lista">
+            {datos.integrantes.map((m) => {
+              const yo = m.id === perfil.id
+              return (
+                <li key={m.id}>
+                  <button className="fila-enlace" onClick={() => setAbierta(abierta === m.id ? null : m.id)} aria-expanded={abierta === m.id}>
+                    <Avatar nombre={m.nombre} size={38} />
+                    <span className="fila-texto">
+                      <strong>
+                        {m.nombre} {yo && <span className="texto-suave">(vos)</span>}
+                      </strong>
+                      <span className="texto-suave texto-chico">
+                        {m.es_admin_global ? (
+                          <>
+                            <Crown size={11} /> Administradora
+                          </>
+                        ) : (
+                          MODULOS.map((mod) => `${mod.etiqueta}: ${NIVELES.find((n) => n.valor === nivelDe(m.id, mod.clave))?.etiqueta}`).join(' · ')
+                        )}
+                      </span>
+                    </span>
+                    <ChevronDown size={16} className={`texto-suave ${abierta === m.id ? 'girado' : ''}`} />
                   </button>
+
+                  {abierta === m.id && (
+                    <div className="admin-detalle">
+                      <Interruptor activo={m.es_admin_global} onCambiar={(v) => !yo && cambiarAdmin(m, v)}>
+                        Administradora (control total){yo && ' — no podés quitártelo a vos misma'}
+                      </Interruptor>
+                      {!m.es_admin_global && (
+                        <div className="permisos-grilla">
+                          {MODULOS.map((mod) => (
+                            <Campo key={mod.clave} etiqueta={mod.etiqueta}>
+                              <select value={nivelDe(m.id, mod.clave)} onChange={(e) => cambiarNivel(m.id, mod.clave, e.target.value)}>
+                                {NIVELES.map((n) => (
+                                  <option key={n.valor} value={n.valor}>
+                                    {n.etiqueta}
+                                  </option>
+                                ))}
+                              </select>
+                            </Campo>
+                          ))}
+                        </div>
+                      )}
+                      {!yo && (
+                        <button className="btn btn-peligro-suave btn-chico" onClick={() => eliminar(m)}>
+                          <Trash2 size={15} /> Quitar del club
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+              )
+            })}
+          </ul>
+        </>
+      )}
 
-      <div className="lista-integrantes">
-        {integrantes.map((integrante) => (
-          <div key={integrante.id} className="card integrante-card">
-            <div className="integrante-header">
-              <strong>{integrante.nombre}</strong>
-              {integrante.id === perfil.id && <span className="badge">Vos</span>}
-              <button
-                className="btn-link rojo integrante-eliminar"
-                onClick={() => eliminarIntegrante(integrante.id, integrante.nombre)}
-                disabled={integrante.id === perfil.id}
-              >
-                <Trash2 size={14} /> Eliminar
-              </button>
-            </div>
-
-            <label className="integrante-admin-toggle">
-              <input
-                type="checkbox"
-                checked={integrante.es_admin_global}
-                onChange={(e) => cambiarAdminGlobal(integrante.id, e.target.checked)}
-              />
-              Admin global (control total sobre todo)
-            </label>
-
-            {!integrante.es_admin_global && (
-              <div className="integrante-permisos-grid">
-                {MODULOS.map((modulo) => (
-                  <label key={modulo.clave} className="integrante-permiso">
-                    {modulo.etiqueta}
-                    <select
-                      value={nivelDe(integrante.id, modulo.clave)}
-                      onChange={(e) => cambiarNivel(integrante.id, modulo.clave, e.target.value)}
-                    >
-                      {NIVELES.map((nivel) => (
-                        <option key={nivel.valor} value={nivel.valor}>
-                          {nivel.etiqueta}
+      <Hoja abierta={!!invitacion} onCerrar={() => setInvitacion(null)} titulo="Invitar al club">
+        {invitacion && (
+          <form className="form" onSubmit={invitar}>
+            <p className="texto-suave texto-chico">Solo pueden entrar los emails invitados. Cuando entre por primera vez, recibe estos permisos.</p>
+            <Campo etiqueta="Email">
+              <input type="email" inputMode="email" value={invitacion.email} onChange={(e) => setInvitacion({ ...invitacion, email: e.target.value })} required autoFocus />
+            </Campo>
+            <Interruptor activo={invitacion.es_admin_global} onCambiar={(v) => setInvitacion({ ...invitacion, es_admin_global: v })}>
+              Administradora (control total)
+            </Interruptor>
+            {!invitacion.es_admin_global && (
+              <div className="permisos-grilla">
+                {MODULOS.map((mod) => (
+                  <Campo key={mod.clave} etiqueta={mod.etiqueta}>
+                    <select value={invitacion[mod.clave]} onChange={(e) => setInvitacion({ ...invitacion, [mod.clave]: e.target.value })}>
+                      {NIVELES.map((n) => (
+                        <option key={n.valor} value={n.valor}>
+                          {n.etiqueta}
                         </option>
                       ))}
                     </select>
-                  </label>
+                  </Campo>
                 ))}
               </div>
             )}
-          </div>
-        ))}
-      </div>
+            <button className="btn btn-primario btn-grande">
+              <UserPlus size={18} /> Guardar invitación
+            </button>
+          </form>
+        )}
+      </Hoja>
     </div>
-    </Layout>
   )
 }

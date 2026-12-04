@@ -1,73 +1,123 @@
-import { Link, useLocation } from 'react-router-dom'
-import { LayoutGrid, BookOpen, CalendarDays, Wallet2, BarChart3, Users, ShieldCheck, LogOut, UserCircle2, Gift } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { NavLink, Outlet, useLocation, Link } from 'react-router-dom'
+import {
+  Home, BookOpen, CalendarDays, Wallet2, Menu, BarChart3, Gift, Users, UserCircle2, ShieldCheck, LogOut, WifiOff
+} from 'lucide-react'
 import { usePerfil } from '../lib/PerfilContext'
 import { supabase } from '../lib/supabaseClient'
-import EditarNombre from './EditarNombre'
+import { Avatar, Hoja } from './ui'
 
-const LINKS = [
-  { to: '/dashboard', label: 'Inicio', Icono: LayoutGrid, modulo: null },
+const PRINCIPALES = [
+  { to: '/dashboard', label: 'Inicio', Icono: Home },
   { to: '/libros', label: 'Libros', Icono: BookOpen, modulo: 'lecturas' },
   { to: '/eventos', label: 'Eventos', Icono: CalendarDays, modulo: 'eventos' },
-  { to: '/contabilidad', label: 'Contabilidad', Icono: Wallet2, modulo: 'contabilidad' },
-  { to: '/encuestas', label: 'Encuestas', Icono: BarChart3, modulo: 'encuestas' },
-  { to: '/deseados', label: 'Deseados', Icono: Gift, modulo: null },
-  { to: '/miembros', label: 'Miembros', Icono: Users, modulo: null }
+  { to: '/contabilidad', label: 'Cuentas', Icono: Wallet2, modulo: 'contabilidad' }
 ]
 
-export default function Layout({ children }) {
-  const { perfil, puede } = usePerfil()
+const SECUNDARIOS = [
+  { to: '/encuestas', label: 'Encuestas', Icono: BarChart3, modulo: 'encuestas' },
+  { to: '/deseados', label: 'Lista de deseados', Icono: Gift },
+  { to: '/miembros', label: 'Miembros', Icono: Users },
+  { to: '/perfil', label: 'Mi perfil', Icono: UserCircle2 }
+]
+
+function useEnLinea() {
+  const [enLinea, setEnLinea] = useState(navigator.onLine)
+  useEffect(() => {
+    const on = () => setEnLinea(true)
+    const off = () => setEnLinea(false)
+    window.addEventListener('online', on)
+    window.addEventListener('offline', off)
+    return () => {
+      window.removeEventListener('online', on)
+      window.removeEventListener('offline', off)
+    }
+  }, [])
+  return enLinea
+}
+
+export default function Layout() {
+  const { perfil, puede, esAdmin } = usePerfil()
   const location = useLocation()
-  const linksVisibles = LINKS.filter((link) => !link.modulo || puede(link.modulo, 'ver'))
+  const [masAbierto, setMasAbierto] = useState(false)
+  const enLinea = useEnLinea()
+
+  const visible = (l) => !l.modulo || puede(l.modulo, 'ver')
+  const principales = PRINCIPALES.filter(visible)
+  const secundarios = [...SECUNDARIOS.filter(visible), ...(esAdmin ? [{ to: '/admin', label: 'Administración', Icono: ShieldCheck }] : [])]
+  const enSecundario = secundarios.some((l) => location.pathname.startsWith(l.to))
+
+  // Al navegar: cerrar el menú y volver arriba.
+  useEffect(() => {
+    setMasAbierto(false)
+    window.scrollTo(0, 0)
+  }, [location.pathname])
 
   return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="app-header-top">
-          <span className="app-logo">
-            <img src="/pwa-192x192.png" alt="" className="app-logo-icon" />
-            <span>
-              Velaris
-              <span className="app-eslogan">A las estrellas que escuchan y los sueños que se hacen realidad</span>
-            </span>
-          </span>
-          <button className="btn-ghost" onClick={() => supabase.auth.signOut()}>
-            <LogOut size={16} /> Salir
-          </button>
-        </div>
-        {perfil && (
-          <div className="usuario-actual">
-            <Link to="/perfil" className="link-mi-perfil" title="Mi espacio personal">
-              <UserCircle2 size={15} />
-              <span>Mi perfil (personal)</span>
-            </Link>
-            <EditarNombre />
-          </div>
-        )}
-        <span className="etiqueta-seccion-nav">Club de lectura</span>
-        <nav className="app-nav">
-          {linksVisibles.map((link) => (
-            <Link
-              key={link.to}
-              to={link.to}
-              className={location.pathname === link.to ? 'nav-link activo' : 'nav-link'}
-            >
-              <link.Icono size={16} />
-              {link.label}
-            </Link>
+    <div className="app">
+      <div className="cielo" aria-hidden="true" />
+
+      <header className="barra-superior">
+        <Link to="/dashboard" className="marca">
+          <img src="/logo-96.webp" alt="" width="34" height="34" />
+          <span>Velaris</span>
+        </Link>
+
+        <nav className="nav-escritorio" aria-label="Secciones">
+          {[...principales, ...secundarios.filter((l) => l.to !== '/perfil')].map((l) => (
+            <NavLink key={l.to} to={l.to} className="nav-escritorio-link">
+              <l.Icono size={16} />
+              {l.label}
+            </NavLink>
           ))}
-          {perfil?.es_admin_global && (
-            <Link
-              to="/admin"
-              className={location.pathname === '/admin' ? 'nav-link activo' : 'nav-link'}
-            >
-              <ShieldCheck size={16} />
-              Administración
-            </Link>
-          )}
         </nav>
+
+        <Link to="/perfil" className="perfil-chip" aria-label="Mi perfil">
+          <Avatar nombre={perfil?.nombre} size={34} />
+        </Link>
       </header>
 
-      <main className="app-content">{children}</main>
+      {!enLinea && (
+        <div className="banda-offline">
+          <WifiOff size={15} /> Sin conexión: lo que ves puede no estar actualizado.
+        </div>
+      )}
+
+      <main className="contenido">
+        <Outlet />
+      </main>
+
+      <nav className="nav-inferior" aria-label="Secciones">
+        {principales.map((l) => (
+          <NavLink key={l.to} to={l.to} className="nav-inferior-link">
+            <l.Icono size={22} />
+            <span>{l.label}</span>
+          </NavLink>
+        ))}
+        <button className={`nav-inferior-link ${enSecundario ? 'active' : ''}`} onClick={() => setMasAbierto(true)}>
+          <Menu size={22} />
+          <span>Más</span>
+        </button>
+      </nav>
+
+      <Hoja abierta={masAbierto} onCerrar={() => setMasAbierto(false)} titulo="Más secciones">
+        <div className="menu-mas">
+          {secundarios.map((l) => (
+            <NavLink key={l.to} to={l.to} className="menu-mas-item">
+              <span className="menu-mas-icono">
+                <l.Icono size={20} />
+              </span>
+              {l.label}
+            </NavLink>
+          ))}
+          <button className="menu-mas-item menu-mas-salir" onClick={() => supabase.auth.signOut()}>
+            <span className="menu-mas-icono">
+              <LogOut size={20} />
+            </span>
+            Cerrar sesión
+          </button>
+        </div>
+      </Hoja>
     </div>
   )
 }

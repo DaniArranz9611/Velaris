@@ -16,3 +16,6 @@ dist-ssr
 
 # PWA generated
 dev-dist
+
+# Respaldos locales de la base de datos (NUNCA subir a git: tienen datos personales)
+respaldos/

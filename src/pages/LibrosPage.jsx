@@ -1,202 +1,147 @@
-import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { BookOpen, PlusCircle, Trash2, Star } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { BookOpen, Plus, Star, Search, ChevronRight } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
-import Layout from '../components/Layout'
-import ResenasLibro from '../components/ResenasLibro'
-import AvanceLectura from '../components/AvanceLectura'
-import TeoriasLibro from '../components/TeoriasLibro'
+import { q, useDatos, useTiempoReal } from '../lib/datos'
+import { normalizar } from '../lib/formato'
+import { Cabecera, Campo, ErrorCarga, Esqueleto, Hoja, Segmentado, Vacio, useToast } from '../components/ui'
+import { StarRatingDisplay } from '../components/StarRating'
+
+const ESTADOS = [
+  { valor: 'leyendo', etiqueta: 'Leyendo' },
+  { valor: 'por_leer', etiqueta: 'Por leer' },
+  { valor: 'leido', etiqueta: 'Leídos' }
+]
 
 export default function LibrosPage() {
   const { perfil, puede } = usePerfil()
-  const [searchParams] = useSearchParams()
-  const [libros, setLibros] = useState([])
-  const [loading, setLoading] = useState(true)
+  const toast = useToast()
+  const puedeEditar = puede('lecturas', 'editar')
+  const [filtro, setFiltro] = useState(null)
+  const [busqueda, setBusqueda] = useState('')
+  const [nuevo, setNuevo] = useState(false)
   const [titulo, setTitulo] = useState('')
   const [autor, setAutor] = useState('')
-  const [error, setError] = useState('')
-  const [libroAbierto, setLibroAbierto] = useState(searchParams.get('abrir'))
+  const [guardando, setGuardando] = useState(false)
 
-  const puedeEditar = puede('lecturas', 'editar')
-
-  async function cargarLibros() {
-    setLoading(true)
-    const { data, error } = await supabase
-      .from('libros')
-      .select('*')
-      .order('created_at', { ascending: false })
-
-    if (error) {
-      setError(error.message)
-    } else {
-      setLibros(data)
-    }
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    cargarLibros()
+  const { datos, cargando, error, recargar } = useDatos(async () => {
+    const [libros, resenas] = await Promise.all([
+      q(supabase.from('libros').select('id, titulo, autor, estado, es_lectura_del_mes, created_at').order('created_at', { ascending: false })),
+      q(supabase.from('resenas').select('libro_id, calificacion'))
+    ])
+    const notas = {}
+    for (const r of resenas) (notas[r.libro_id] ??= []).push(Number(r.calificacion))
+    return libros.map((l) => ({
+      ...l,
+      promedio: notas[l.id] ? notas[l.id].reduce((a, b) => a + b, 0) / notas[l.id].length : null,
+      cantResenas: notas[l.id]?.length ?? 0
+    }))
   }, [])
 
-  async function agregarLibro(event) {
-    event.preventDefault()
-    setError('')
+  useTiempoReal('libros', ['libros'], recargar)
 
-    const { error } = await supabase.from('libros').insert({
-      titulo,
-      autor,
-      creado_por: perfil?.id
-    })
+  const libros = datos ?? []
+  const cuentas = useMemo(() => Object.fromEntries(ESTADOS.map((e) => [e.valor, libros.filter((l) => l.estado === e.valor).length])), [libros])
+  const filtroActivo = filtro ?? (cuentas.leyendo ? 'leyendo' : 'todos')
 
-    if (error) {
-      setError(error.message)
-      return
-    }
+  const visibles = libros
+    .filter((l) => filtroActivo === 'todos' || l.estado === filtroActivo)
+    .filter((l) => !busqueda || normalizar(`${l.titulo} ${l.autor}`).includes(normalizar(busqueda)))
+    .sort((a, b) => Number(b.es_lectura_del_mes) - Number(a.es_lectura_del_mes))
 
+  async function agregar(e) {
+    e.preventDefault()
+    setGuardando(true)
+    const { error } = await supabase.from('libros').insert({ titulo: titulo.trim(), autor: autor.trim() || null, creado_por: perfil?.id })
+    setGuardando(false)
+    if (error) return toast.error(error)
+    toast.ok('Libro agregado')
     setTitulo('')
     setAutor('')
-    cargarLibros()
-  }
-
-  async function cambiarEstado(libroId, estado) {
-    const { error } = await supabase.from('libros').update({ estado }).eq('id', libroId)
-    if (error) {
-      setError(error.message)
-      return
-    }
-    cargarLibros()
-  }
-
-  async function marcarLecturaDelMes(libroId) {
-    setError('')
-    await supabase.from('libros').update({ es_lectura_del_mes: false }).neq('id', libroId)
-    const { error } = await supabase
-      .from('libros')
-      .update({ es_lectura_del_mes: true, estado: 'leyendo' })
-      .eq('id', libroId)
-    if (error) {
-      setError(error.message)
-      return
-    }
-    cargarLibros()
-  }
-
-  async function eliminarLibro(libroId, titulo) {
-    if (!confirm(`¿Eliminar "${titulo}"? Se van a borrar también sus reseñas, teorías y avances.`)) return
-    setError('')
-    const { data, error } = await supabase.from('libros').delete().eq('id', libroId).select()
-    if (error) {
-      setError(error.message)
-      return
-    }
-    if (!data || data.length === 0) {
-      setError('No se pudo eliminar (falta permiso). Ejecutá sql/05_lectura_del_mes.sql en Supabase.')
-      return
-    }
-    cargarLibros()
-  }
-
-  const ORDEN_ESTADO = { leyendo: 0, por_leer: 1, leido: 2 }
-  const librosOrdenados = [...libros].sort((a, b) => ORDEN_ESTADO[a.estado] - ORDEN_ESTADO[b.estado])
-
-  const ETIQUETAS_ESTADO = {
-    por_leer: 'Por leer',
-    leyendo: '📖 Leyendo ahora',
-    leido: '✅ Leído'
+    setNuevo(false)
+    setFiltro('por_leer')
+    recargar()
   }
 
   return (
-    <Layout>
-      <div className="page">
-        <h1><BookOpen size={22} /> Libros</h1>
+    <div className="pagina">
+      <Cabecera
+        icono={BookOpen}
+        titulo="Libros"
+        subtitulo={`${libros.length} en la biblioteca del club`}
+        accion={
+          puedeEditar && (
+            <button className="btn btn-primario btn-chico" onClick={() => setNuevo(true)}>
+              <Plus size={16} /> Libro
+            </button>
+          )
+        }
+      />
 
-        {puedeEditar && (
-          <form onSubmit={agregarLibro} className="card form-inline">
-            <input
-              type="text"
-              placeholder="Título"
-              value={titulo}
-              onChange={(e) => setTitulo(e.target.value)}
-              required
-            />
-            <input
-              type="text"
-              placeholder="Autor"
-              value={autor}
-              onChange={(e) => setAutor(e.target.value)}
-            />
-            <button type="submit"><PlusCircle size={16} /> Agregar libro</button>
-          </form>
-        )}
+      <Segmentado
+        valor={filtroActivo}
+        onCambiar={setFiltro}
+        opciones={[...ESTADOS.map((e) => ({ ...e, cuenta: cuentas[e.valor] })), { valor: 'todos', etiqueta: 'Todos' }]}
+      />
 
-        {error && <p className="error">{error}</p>}
+      {libros.length > 6 && (
+        <label className="buscador">
+          <Search size={16} />
+          <input type="search" placeholder="Buscar por título o autor" value={busqueda} onChange={(e) => setBusqueda(e.target.value)} />
+        </label>
+      )}
 
-        {loading ? (
-          <p>Cargando...</p>
-        ) : libros.length === 0 ? (
-          <p className="vacio">Todavía no hay libros cargados.</p>
-        ) : (
-          <ul className="lista">
-            {librosOrdenados.map((libro) => (
-              <li key={libro.id} className={`card libro-card estado-${libro.estado}`}>
-                <div className="libro-encabezado">
-                  <div>
-                    <strong>{libro.titulo}</strong>
-                    {libro.autor && <span className="libro-autor"> — {libro.autor}</span>}
-                    {libro.es_lectura_del_mes && (
-                      <span className="badge badge-dorado">
-                        <Star size={11} /> Lectura oficial del club
-                      </span>
-                    )}
-                  </div>
-                  {puedeEditar ? (
-                    <select
-                      className="estado-select"
-                      value={libro.estado}
-                      onChange={(e) => cambiarEstado(libro.id, e.target.value)}
-                    >
-                      <option value="por_leer">Por leer</option>
-                      <option value="leyendo">Leyendo ahora</option>
-                      <option value="leido">Leído</option>
-                    </select>
-                  ) : (
-                    <span className="badge">{ETIQUETAS_ESTADO[libro.estado]}</span>
+      {error && <ErrorCarga mensaje={error} onReintentar={recargar} />}
+
+      {cargando ? (
+        <Esqueleto filas={4} />
+      ) : visibles.length === 0 ? (
+        <Vacio icono={BookOpen} titulo={busqueda ? 'Sin resultados' : 'Nada por acá todavía'}>
+          {busqueda ? 'Probá con otra palabra.' : puedeEditar ? 'Agregá un libro con el botón de arriba.' : ''}
+        </Vacio>
+      ) : (
+        <ul className="lista-tarjetas">
+          {visibles.map((l) => (
+            <li key={l.id}>
+              <Link to={`/libros/${l.id}`} className={`tarjeta libro-item ${l.es_lectura_del_mes ? 'libro-del-mes' : ''}`}>
+                <div className="libro-lomo" aria-hidden="true">
+                  {l.titulo.slice(0, 1)}
+                </div>
+                <div className="libro-item-texto">
+                  {l.es_lectura_del_mes && (
+                    <span className="etiqueta etiqueta-acento">
+                      <Star size={11} /> Lectura del club
+                    </span>
+                  )}
+                  <strong className="titulo-libro-chico">{l.titulo}</strong>
+                  {l.autor && <span className="texto-suave texto-chico">{l.autor}</span>}
+                  {l.promedio != null && (
+                    <span className="libro-nota">
+                      <StarRatingDisplay valor={l.promedio} size={13} /> <span className="texto-suave texto-chico">({l.cantResenas})</span>
+                    </span>
                   )}
                 </div>
-                <div className="libro-acciones">
-                  <button
-                    className="btn-link"
-                    onClick={() => setLibroAbierto(libroAbierto === libro.id ? null : libro.id)}
-                  >
-                    {libroAbierto === libro.id ? 'Ocultar' : 'Ver más'}
-                  </button>
-                  {puedeEditar && !libro.es_lectura_del_mes && (
-                    <button className="btn-link" onClick={() => marcarLecturaDelMes(libro.id)}>
-                      <Star size={14} /> Marcar como lectura del club
-                    </button>
-                  )}
-                  {puedeEditar && (
-                    <button className="btn-link rojo" onClick={() => eliminarLibro(libro.id, libro.titulo)}>
-                      <Trash2 size={14} /> Eliminar
-                    </button>
-                  )}
-                </div>
-                {libroAbierto === libro.id && (
-                  <div className="libro-detalles">
-                    <h4>Avance de lectura</h4>
-                    <AvanceLectura libroId={libro.id} />
-                    <h4>Teorías</h4>
-                    <TeoriasLibro libroId={libro.id} />
-                    <h4>Reseñas</h4>
-                    <ResenasLibro libroId={libro.id} />
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </Layout>
+                <ChevronRight size={18} className="texto-suave" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <Hoja abierta={nuevo} onCerrar={() => setNuevo(false)} titulo="Nuevo libro">
+        <form onSubmit={agregar} className="form">
+          <Campo etiqueta="Título">
+            <input value={titulo} onChange={(e) => setTitulo(e.target.value)} required autoFocus maxLength={200} />
+          </Campo>
+          <Campo etiqueta="Autor/a (opcional)">
+            <input value={autor} onChange={(e) => setAutor(e.target.value)} maxLength={200} />
+          </Campo>
+          <button className="btn btn-primario btn-grande" disabled={guardando || !titulo.trim()}>
+            {guardando ? 'Guardando…' : 'Agregar a la biblioteca'}
+          </button>
+        </form>
+      </Hoja>
+    </div>
   )
 }

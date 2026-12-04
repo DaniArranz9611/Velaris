@@ -2,64 +2,53 @@ import { useState } from 'react'
 import { Pencil, Check, X } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
+import { useToast } from './ui'
 
-export default function EditarNombre({ className = '' }) {
+export default function EditarNombre() {
   const { perfil, recargar } = usePerfil()
+  const toast = useToast()
   const [editando, setEditando] = useState(false)
-  const [nombre, setNombre] = useState(perfil?.nombre ?? '')
+  const [nombre, setNombre] = useState('')
   const [guardando, setGuardando] = useState(false)
 
-  async function guardar() {
+  async function guardar(e) {
+    e?.preventDefault()
     const limpio = nombre.trim()
-    if (!limpio || limpio === perfil.nombre) {
-      setEditando(false)
-      return
-    }
+    if (!limpio || limpio === perfil.nombre) return setEditando(false)
     setGuardando(true)
     const { error } = await supabase.from('perfiles').update({ nombre: limpio }).eq('id', perfil.id)
     setGuardando(false)
-    if (!error) {
-      await recargar()
-      setEditando(false)
-    }
+    if (error) return toast.error(error)
+    await recargar()
+    toast.ok('Nombre actualizado')
+    setEditando(false)
   }
 
   if (!editando) {
     return (
-      <span className={`editar-nombre ${className}`}>
-        {perfil?.nombre}
-        <button
-          type="button"
-          className="icono-boton"
-          onClick={() => {
-            setNombre(perfil?.nombre ?? '')
-            setEditando(true)
-          }}
-          aria-label="Cambiar nombre"
-        >
-          <Pencil size={14} />
-        </button>
-      </span>
+      <button
+        className="nombre-editable"
+        onClick={() => {
+          setNombre(perfil?.nombre ?? '')
+          setEditando(true)
+        }}
+        aria-label="Cambiar mi nombre"
+      >
+        <h1>{perfil?.nombre}</h1>
+        <Pencil size={15} />
+      </button>
     )
   }
 
   return (
-    <span className={`editar-nombre ${className}`}>
-      <input
-        type="text"
-        value={nombre}
-        autoFocus
-        onChange={(e) => setNombre(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && guardar()}
-        className="editar-nombre-input"
-        maxLength={40}
-      />
-      <button type="button" className="icono-boton" onClick={guardar} disabled={guardando} aria-label="Guardar">
-        <Check size={16} />
+    <form className="nombre-form" onSubmit={guardar}>
+      <input value={nombre} autoFocus maxLength={40} onChange={(e) => setNombre(e.target.value)} aria-label="Mi nombre" />
+      <button className="btn-icono" disabled={guardando} aria-label="Guardar">
+        <Check size={18} />
       </button>
-      <button type="button" className="icono-boton" onClick={() => setEditando(false)} aria-label="Cancelar">
-        <X size={16} />
+      <button type="button" className="btn-icono" onClick={() => setEditando(false)} aria-label="Cancelar">
+        <X size={18} />
       </button>
-    </span>
+    </form>
   )
 }

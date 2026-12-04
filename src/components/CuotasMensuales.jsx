@@ -1,293 +1,222 @@
-import { useEffect, useState } from 'react'
-import { PlusCircle, Pencil, Trash2, X, Check } from 'lucide-react'
+import { useState } from 'react'
+import { ChevronLeft, ChevronRight, Plus, Pencil, Trash2, ChevronDown, Target } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
+import { q, useDatos, useTiempoReal } from '../lib/datos'
+import { dinero, fechaCorta, hoyISO, mesActualISO, nombreMes, sumarMeses } from '../lib/formato'
+import { Avatar, Campo, ErrorCarga, Esqueleto, Hoja, useConfirmar, useToast } from './ui'
 
-function mesActualISO() {
-  const hoy = new Date()
-  return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-01`
+// Estado de cada integrante (misma regla de siempre):
+// - 'completo': alcanzó la meta, o pagó algo y no hay meta cargada
+// - 'parcial': hay meta, pagó algo pero todavía no llega
+// - 'pendiente': no pagó nada este mes
+function estadoDe(esperado, acumulado) {
+  if (acumulado <= 0) return 'pendiente'
+  if (esperado > 0 && acumulado < esperado) return 'parcial'
+  return 'completo'
 }
-
-const MONTO_ESPERADO_DEFECTO = 0
 
 export default function CuotasMensuales() {
   const { perfil, puede } = usePerfil()
-  const [integrantes, setIntegrantes] = useState([])
-  const [cuotas, setCuotas] = useState([])
-  const [pagos, setPagos] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [abiertoId, setAbiertoId] = useState(null)
-
-  const [formIntegranteId, setFormIntegranteId] = useState(null)
-  const [formMonto, setFormMonto] = useState('')
-  const [formFecha, setFormFecha] = useState(new Date().toISOString().slice(0, 10))
-  const [formNota, setFormNota] = useState('')
-  const [editandoPagoId, setEditandoPagoId] = useState(null)
-
-  const [editandoEsperadoId, setEditandoEsperadoId] = useState(null)
-  const [esperadoTemp, setEsperadoTemp] = useState('')
-
+  const toast = useToast()
+  const confirmar = useConfirmar()
   const puedeEditar = puede('contabilidad', 'editar')
-  const mes = mesActualISO()
+  const [mes, setMes] = useState(mesActualISO())
+  const [abierta, setAbierta] = useState(null)
+  const [pago, setPago] = useState(null) // formulario de pago
+  const [meta, setMeta] = useState(null) // formulario de meta
 
-  async function cargar() {
-    setLoading(true)
-    const [{ data: perfilesData }, { data: cuotasData }, { data: pagosData }] = await Promise.all([
-      supabase.from('perfiles').select('id, nombre').order('nombre'),
-      supabase.from('cuotas_mensuales').select('*').eq('mes', mes),
-      supabase.from('pagos_integrante').select('*').eq('mes', mes).order('fecha', { ascending: false })
+  const { datos, cargando, error, recargar } = useDatos(async () => {
+    const [integrantes, cuotas, pagos] = await Promise.all([
+      q(supabase.from('perfiles').select('id, nombre').order('nombre')),
+      q(supabase.from('cuotas_mensuales').select('*').eq('mes', mes)),
+      q(supabase.from('pagos_integrante').select('*').eq('mes', mes).order('fecha', { ascending: false }))
     ])
-    setIntegrantes(perfilesData ?? [])
-    setCuotas(cuotasData ?? [])
-    setPagos(pagosData ?? [])
-    setLoading(false)
+    return { integrantes, cuotas, pagos }
+  }, [mes])
+
+  useTiempoReal('cuotas', ['cuotas_mensuales', 'pagos_integrante'], recargar)
+
+  async function guardarPago(e) {
+    e.preventDefault()
+    const monto = Number(String(pago.monto).replace(',', '.'))
+    if (!(monto > 0)) return toast.error('El monto tiene que ser mayor a 0.')
+    const campos = { monto, fecha: pago.fecha, nota: pago.nota.trim() || null }
+    const { error } = pago.id
+      ? await supabase.from('pagos_integrante').update(campos).eq('id', pago.id)
+      : await supabase.from('pagos_integrante').insert({ ...campos, mes, integrante_id: pago.integrante_id, creado_por: perfil.id })
+    if (error) return toast.error(error)
+    toast.ok(pago.id ? 'Pago actualizado' : 'Pago registrado')
+    setPago(null)
+    recargar()
   }
 
-  useEffect(() => {
-    cargar()
-
-    const canal = supabase
-      .channel('cuotas-y-pagos')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cuotas_mensuales' }, () => cargar())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_integrante' }, () => cargar())
-      .subscribe()
-
-    return () => supabase.removeChannel(canal)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  function cuotaDe(integranteId) {
-    return cuotas.find((c) => c.integrante_id === integranteId)
+  async function eliminarPago(p, nombre) {
+    if (!(await confirmar({ titulo: '¿Eliminar este pago?', mensaje: `${dinero(p.monto)} de ${nombre}` }))) return
+    const { error } = await supabase.from('pagos_integrante').delete().eq('id', p.id)
+    if (error) return toast.error(error)
+    toast.ok('Pago eliminado')
+    setPago(null)
+    recargar()
   }
 
-  function montoEsperadoDe(integranteId) {
-    return Number(cuotaDe(integranteId)?.monto_esperado ?? MONTO_ESPERADO_DEFECTO)
-  }
-
-  function pagosDe(integranteId) {
-    return pagos.filter((p) => p.integrante_id === integranteId)
-  }
-
-  function acumuladoDe(integranteId) {
-    return pagosDe(integranteId).reduce((acc, p) => acc + Number(p.monto), 0)
-  }
-
-  function abrirFormPago(integranteId) {
-    setAbiertoId(abiertoId === integranteId ? null : integranteId)
-    setFormIntegranteId(integranteId)
-    setFormMonto('')
-    setFormFecha(new Date().toISOString().slice(0, 10))
-    setFormNota('')
-    setEditandoPagoId(null)
-  }
-
-  async function guardarEsperado(integranteId) {
-    setError('')
-    const valor = Number(esperadoTemp || 0)
+  async function guardarMeta(e) {
+    e.preventDefault()
+    const valor = Number(String(meta.valor || 0).replace(',', '.'))
+    if (valor < 0) return toast.error('La meta no puede ser negativa.')
+    const ids = meta.todas ? datos.integrantes.map((i) => i.id) : [meta.integrante_id]
     const { error } = await supabase
       .from('cuotas_mensuales')
-      .upsert(
-        { mes, integrante_id: integranteId, monto_esperado: valor },
-        { onConflict: 'mes,integrante_id' }
-      )
-    if (error) setError(error.message)
-    setEditandoEsperadoId(null)
-    cargar()
+      .upsert(ids.map((integrante_id) => ({ mes, integrante_id, monto_esperado: valor })), { onConflict: 'mes,integrante_id' })
+    if (error) return toast.error(error)
+    toast.ok('Meta guardada')
+    setMeta(null)
+    recargar()
   }
 
-  async function guardarPago(event) {
-    event.preventDefault()
-    setError('')
-    if (!formMonto || Number(formMonto) <= 0) {
-      setError('El monto del pago debe ser mayor a 0.')
-      return
-    }
+  const cabecera = (
+    <div className="selector-mes">
+      <button className="btn-icono" onClick={() => setMes(sumarMeses(mes, -1))} aria-label="Mes anterior">
+        <ChevronLeft size={20} />
+      </button>
+      <strong>{nombreMes(mes)}</strong>
+      <button className="btn-icono" onClick={() => setMes(sumarMeses(mes, 1))} disabled={mes >= mesActualISO()} aria-label="Mes siguiente">
+        <ChevronRight size={20} />
+      </button>
+    </div>
+  )
 
-    if (editandoPagoId) {
-      const { error } = await supabase
-        .from('pagos_integrante')
-        .update({ monto: Number(formMonto), fecha: formFecha, nota: formNota || null })
-        .eq('id', editandoPagoId)
-      if (error) {
-        setError(error.message)
-        return
-      }
-    } else {
-      const { error } = await supabase.from('pagos_integrante').insert({
-        mes,
-        integrante_id: formIntegranteId,
-        monto: Number(formMonto),
-        fecha: formFecha,
-        nota: formNota || null,
-        creado_por: perfil?.id
-      })
-      if (error) {
-        setError(error.message)
-        return
-      }
-    }
+  if (cargando) return <div className="pila">{cabecera}<Esqueleto filas={4} alto={60} /></div>
+  if (error) return <div className="pila">{cabecera}<ErrorCarga mensaje={error} onReintentar={recargar} /></div>
 
-    setFormMonto('')
-    setFormFecha(new Date().toISOString().slice(0, 10))
-    setFormNota('')
-    setEditandoPagoId(null)
-    cargar()
-  }
-
-  function editarPago(p) {
-    setAbiertoId(p.integrante_id)
-    setFormIntegranteId(p.integrante_id)
-    setEditandoPagoId(p.id)
-    setFormMonto(String(p.monto))
-    setFormFecha(p.fecha)
-    setFormNota(p.nota ?? '')
-  }
-
-  async function eliminarPago(id) {
-    if (!confirm('¿Eliminar este pago?')) return
-    const { error } = await supabase.from('pagos_integrante').delete().eq('id', id)
-    if (error) setError(error.message)
-    cargar()
-  }
-
-  if (loading) return <p>Cargando cuotas...</p>
-
-  const totalAcumulado = integrantes.reduce((acc, i) => acc + acumuladoDe(i.id), 0)
-
-  // Estado de cada integrante: solo 3 posibles, sin ambigüedad.
-  // - 'completo': si hay meta y ya la alcanzó (o pagó algo y no hay meta cargada)
-  // - 'parcial': hay meta pero todavía no la alcanza, aunque ya pagó algo
-  // - 'pendiente': no pagó nada este mes
-  function estadoDe(integranteId) {
-    const esperado = montoEsperadoDe(integranteId)
-    const acumulado = acumuladoDe(integranteId)
-    if (acumulado <= 0) return 'pendiente'
-    if (esperado > 0 && acumulado < esperado) return 'parcial'
-    return 'completo'
-  }
-
-  const completos = integrantes.filter((i) => estadoDe(i.id) === 'completo')
-  const parciales = integrantes.filter((i) => estadoDe(i.id) === 'parcial')
-  const pendientes = integrantes.filter((i) => estadoDe(i.id) === 'pendiente')
+  const { integrantes, cuotas, pagos } = datos
+  const filas = integrantes.map((i) => {
+    const esperado = Number(cuotas.find((c) => c.integrante_id === i.id)?.monto_esperado ?? 0)
+    const misPagos = pagos.filter((p) => p.integrante_id === i.id)
+    const acumulado = misPagos.reduce((a, p) => a + Number(p.monto), 0)
+    return { ...i, esperado, misPagos, acumulado, estado: estadoDe(esperado, acumulado) }
+  })
+  const total = filas.reduce((a, f) => a + f.acumulado, 0)
+  const cuenta = (e) => filas.filter((f) => f.estado === e).length
+  const ETIQUETA = { completo: 'Pagó', parcial: 'Parcial', pendiente: 'Pendiente' }
 
   return (
-    <div className="card cuotas-card">
-      <h2 className="mes-titulo">Cuota del mes — pagos acumulados</h2>
-      <div className="cuotas-resumen">
-        <span className="verde">Pagaron ({completos.length}): {completos.map((i) => i.nombre).join(', ') || '—'}</span>
-        {parciales.length > 0 && (
-          <span className="ambar">Pago parcial ({parciales.length}): {parciales.map((i) => i.nombre).join(', ')}</span>
+    <div className="pila">
+      {cabecera}
+
+      <section className="tarjeta cuotas-resumen">
+        <div>
+          <span className="texto-suave texto-chico">Recaudado en cuotas</span>
+          <strong className="monto-grande">{dinero(total)}</strong>
+        </div>
+        <div className="cuotas-contadores">
+          <span className="punto punto-ok">{cuenta('completo')} pagaron</span>
+          {cuenta('parcial') > 0 && <span className="punto punto-parcial">{cuenta('parcial')} parcial</span>}
+          <span className="punto punto-pendiente">{cuenta('pendiente')} faltan</span>
+        </div>
+        {puedeEditar && (
+          <button className="btn-texto" onClick={() => setMeta({ todas: true, valor: '' })}>
+            <Target size={14} /> Definir la misma meta para todas
+          </button>
         )}
-        <span className="rojo">Faltan ({pendientes.length}): {pendientes.map((i) => i.nombre).join(', ') || '—'}</span>
-        <span>Total recaudado este mes: <strong>${totalAcumulado.toFixed(2)}</strong></span>
-      </div>
+      </section>
 
-      {error && <p className="error">{error}</p>}
-
-      <ul className="lista-cuotas">
-        {integrantes.map((i) => {
-          const esperado = montoEsperadoDe(i.id)
-          const acumulado = acumuladoDe(i.id)
-          const estado = estadoDe(i.id)
-          const misPagos = pagosDe(i.id)
-
-          return (
-            <li key={i.id} className="cuota-item cuota-item-col">
-              <div className="cuota-item-header">
-                <span className="cuota-nombre">{i.nombre}</span>
-                <span className={`badge-estado badge-${estado === 'completo' ? 'verde' : estado === 'parcial' ? 'ambar' : 'rojo'}`}>
-                  {estado === 'completo' && 'Pagó'}
-                  {estado === 'parcial' && `Falta $${(esperado - acumulado).toFixed(2)}`}
-                  {estado === 'pendiente' && 'Pendiente'}
+      <ul className="tarjeta tarjeta-lista cuotas">
+        {filas.map((f) => (
+          <li key={f.id} className={abierta === f.id ? 'abierta' : ''}>
+            <button className="cuota-fila" onClick={() => setAbierta(abierta === f.id ? null : f.id)} aria-expanded={abierta === f.id}>
+              <Avatar nombre={f.nombre} size={34} />
+              <span className="fila-texto">
+                <strong>{f.nombre}</strong>
+                <span className="texto-suave texto-chico">
+                  {dinero(f.acumulado)}
+                  {f.esperado > 0 && ` de ${dinero(f.esperado)}`}
                 </span>
-                <span className="cuota-acumulado">${acumulado.toFixed(2)}</span>
+              </span>
+              <span className={`estado estado-${f.estado}`}>
+                {f.estado === 'parcial' ? `Faltan ${dinero(f.esperado - f.acumulado)}` : ETIQUETA[f.estado]}
+              </span>
+              <ChevronDown size={16} className={`texto-suave ${abierta === f.id ? 'girado' : ''}`} />
+            </button>
+
+            {f.esperado > 0 && (
+              <div className="barra barra-fina cuota-barra">
+                <div className="barra-relleno" style={{ width: `${Math.min(100, (f.acumulado / f.esperado) * 100)}%` }} />
+              </div>
+            )}
+
+            {abierta === f.id && (
+              <div className="cuota-detalle">
+                {f.misPagos.length === 0 ? (
+                  <p className="texto-suave texto-chico">Sin pagos este mes.</p>
+                ) : (
+                  <ul className="pagos">
+                    {f.misPagos.map((p) => (
+                      <li key={p.id}>
+                        <strong className="positivo">{dinero(p.monto)}</strong>
+                        <span className="texto-suave texto-chico">
+                          {fechaCorta(p.fecha)}
+                          {p.nota && ` · ${p.nota}`}
+                        </span>
+                        {puedeEditar && (
+                          <span className="acciones-chicas">
+                            <button className="btn-icono btn-icono-chico" onClick={() => setPago({ ...p, monto: String(p.monto), nota: p.nota ?? '', nombre: f.nombre })} aria-label="Editar pago">
+                              <Pencil size={14} />
+                            </button>
+                            <button className="btn-icono btn-icono-chico" onClick={() => eliminarPago(p, f.nombre)} aria-label="Eliminar pago">
+                              <Trash2 size={14} />
+                            </button>
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {puedeEditar && (
-                  <button type="button" className="btn-link" onClick={() => abrirFormPago(i.id)}>
-                    <PlusCircle size={14} /> Pago
-                  </button>
+                  <div className="fila-botones">
+                    <button className="btn btn-primario btn-chico" onClick={() => setPago({ integrante_id: f.id, nombre: f.nombre, monto: '', fecha: hoyISO(), nota: '' })}>
+                      <Plus size={15} /> Registrar pago
+                    </button>
+                    <button className="btn btn-secundario btn-chico" onClick={() => setMeta({ integrante_id: f.id, nombre: f.nombre, valor: f.esperado > 0 ? String(f.esperado) : '' })}>
+                      <Target size={15} /> {f.esperado > 0 ? 'Cambiar meta' : 'Definir meta'}
+                    </button>
+                  </div>
                 )}
               </div>
-
-              {puedeEditar && (
-                <div className="cuota-meta-fila">
-                  {editandoEsperadoId === i.id ? (
-                    <span className="cuota-esperado-edit">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        autoFocus
-                        placeholder="Meta del mes"
-                        value={esperadoTemp}
-                        onChange={(e) => setEsperadoTemp(e.target.value)}
-                      />
-                      <button type="button" className="btn-icono" onClick={() => guardarEsperado(i.id)}><Check size={14} /></button>
-                      <button type="button" className="btn-icono" onClick={() => setEditandoEsperadoId(null)}><X size={14} /></button>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="cuota-meta-link"
-                      onClick={() => {
-                        setEditandoEsperadoId(i.id)
-                        setEsperadoTemp(esperado > 0 ? String(esperado) : '')
-                      }}
-                    >
-                      <Pencil size={11} /> {esperado > 0 ? `Meta: $${esperado.toFixed(2)}` : 'Definir meta (opcional)'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {misPagos.length > 0 && (
-                <ul className="pagos-lista">
-                  {misPagos.map((p) => (
-                    <li key={p.id} className="pago-item">
-                      <span className="verde">${Number(p.monto).toFixed(2)}</span>
-                      <span className="fecha-movimiento">{new Date(p.fecha + 'T00:00:00').toLocaleDateString('es-AR')}</span>
-                      {p.nota && <span className="badge">{p.nota}</span>}
-                      {puedeEditar && (
-                        <span className="pago-acciones">
-                          <button type="button" className="btn-icono" onClick={() => editarPago(p)}><Pencil size={12} /></button>
-                          <button type="button" className="btn-icono" onClick={() => eliminarPago(p.id)}><Trash2 size={12} /></button>
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {puedeEditar && abiertoId === i.id && (
-                <form onSubmit={guardarPago} className="form-pago-inline">
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    placeholder="Monto pagado"
-                    value={formMonto}
-                    onChange={(e) => setFormMonto(e.target.value)}
-                    required
-                  />
-                  <input
-                    type="date"
-                    value={formFecha}
-                    onChange={(e) => setFormFecha(e.target.value)}
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="Nota (opcional)"
-                    value={formNota}
-                    onChange={(e) => setFormNota(e.target.value)}
-                  />
-                  <button type="submit">{editandoPagoId ? 'Guardar cambios' : 'Registrar pago'}</button>
-                </form>
-              )}
-            </li>
-          )
-        })}
+            )}
+          </li>
+        ))}
       </ul>
+
+      <Hoja abierta={!!pago} onCerrar={() => setPago(null)} titulo={pago?.id ? `Editar pago de ${pago?.nombre}` : `Pago de ${pago?.nombre}`} chica>
+        {pago && (
+          <form className="form" onSubmit={guardarPago}>
+            <Campo etiqueta="Monto">
+              <input inputMode="decimal" className="input-monto" value={pago.monto} onChange={(e) => setPago({ ...pago, monto: e.target.value.replace(/[^\d.,]/g, '') })} required autoFocus placeholder="0" />
+            </Campo>
+            <div className="dos-columnas">
+              <Campo etiqueta="Fecha">
+                <input type="date" value={pago.fecha} onChange={(e) => setPago({ ...pago, fecha: e.target.value })} required />
+              </Campo>
+              <Campo etiqueta="Nota">
+                <input value={pago.nota} onChange={(e) => setPago({ ...pago, nota: e.target.value })} placeholder="Opcional" maxLength={100} />
+              </Campo>
+            </div>
+            <button className="btn btn-primario btn-grande">{pago.id ? 'Guardar cambios' : 'Registrar pago'}</button>
+          </form>
+        )}
+      </Hoja>
+
+      <Hoja abierta={!!meta} onCerrar={() => setMeta(null)} titulo={meta?.todas ? `Meta de ${nombreMes(mes)} para todas` : `Meta de ${meta?.nombre}`} chica>
+        {meta && (
+          <form className="form" onSubmit={guardarMeta}>
+            <Campo etiqueta="Cuota esperada del mes" ayuda="Dejala en 0 si no hay un monto fijo.">
+              <input inputMode="decimal" className="input-monto" value={meta.valor} onChange={(e) => setMeta({ ...meta, valor: e.target.value.replace(/[^\d.,]/g, '') })} autoFocus placeholder="0" />
+            </Campo>
+            <button className="btn btn-primario btn-grande">Guardar meta</button>
+          </form>
+        )}
+      </Hoja>
     </div>
   )
 }

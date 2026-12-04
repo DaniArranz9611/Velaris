@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
-import { Users, BookMarked, Star, Lock } from 'lucide-react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Users, ArrowLeft, ChevronRight, Gift, BookOpen, Star, Lock } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
-import Layout from '../components/Layout'
+import { q, useDatos } from '../lib/datos'
+import { relativo } from '../lib/formato'
+import { Avatar, Cabecera, ErrorCarga, Esqueleto, Vacio } from '../components/ui'
 import { StarRatingDisplay } from '../components/StarRating'
 
 export default function MiembrosPage() {
@@ -12,151 +13,136 @@ export default function MiembrosPage() {
 }
 
 function ListaMiembros() {
-  const [miembros, setMiembros] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    supabase
-      .from('perfiles')
-      .select('id, nombre, es_admin_global')
-      .order('nombre')
-      .then(({ data }) => {
-        setMiembros(data ?? [])
-        setLoading(false)
-      })
-  }, [])
+  const { perfil } = usePerfil()
+  const { datos, cargando, error, recargar } = useDatos(
+    () => q(supabase.from('perfiles').select('id, nombre, es_admin_global').order('nombre')),
+    []
+  )
 
   return (
-    <Layout>
-      <div className="page">
-        <h1>
-          <Users size={22} /> Miembros del club
-        </h1>
-        {loading ? (
-          <p>Cargando...</p>
+    <div className="pagina">
+      <Cabecera icono={Users} titulo="Miembros" subtitulo={datos ? `${datos.length} en el club` : ''} />
+      {error && <ErrorCarga mensaje={error} onReintentar={recargar} />}
+      {cargando ? (
+        <Esqueleto filas={5} alto={56} />
+      ) : !datos ? null : (
+        <ul className="tarjeta tarjeta-lista">
+          {datos.map((m) => (
+            <li key={m.id}>
+              <Link to={m.id === perfil?.id ? '/perfil' : `/miembros/${m.id}`} className="fila-enlace">
+                <Avatar nombre={m.nombre} size={40} />
+                <span className="fila-texto">
+                  <strong>
+                    {m.nombre} {m.id === perfil?.id && <span className="texto-suave">(vos)</span>}
+                  </strong>
+                  {m.es_admin_global && <span className="texto-suave texto-chico">Administradora</span>}
+                </span>
+                <ChevronRight size={18} className="texto-suave" />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function PerfilDeMiembro({ id }) {
+  const navigate = useNavigate()
+  const { datos, cargando, error, recargar } = useDatos(async () => {
+    const [miembro, resenas, avances] = await Promise.all([
+      q(supabase.from('perfiles').select('id, nombre, es_admin_global').eq('id', id).maybeSingle()),
+      q(supabase.from('resenas').select('id, calificacion, comentario, fecha_publicacion, es_publico, libros(id, titulo, autor)').eq('integrante_id', id).order('fecha_publicacion', { ascending: false })),
+      q(supabase.from('avance_lectura').select('id, porcentaje, estado_personal, es_publico, libros(id, titulo)').eq('integrante_id', id))
+    ])
+    return { miembro, resenas, avances }
+  }, [id])
+
+  if (cargando) return <div className="pagina"><Esqueleto filas={3} alto={100} /></div>
+  if (error) return <div className="pagina"><ErrorCarga mensaje={error} onReintentar={recargar} /></div>
+  if (!datos?.miembro) return <div className="pagina"><Vacio icono={Users} titulo="Esta persona ya no forma parte del club" /></div>
+
+  const { miembro, resenas, avances } = datos
+  const leyendo = avances.filter((a) => a.estado_personal === 'leyendo' && a.libros)
+  const promedio = resenas.length ? resenas.reduce((a, r) => a + Number(r.calificacion), 0) / resenas.length : null
+
+  return (
+    <div className="pagina">
+      <div className="detalle-barra">
+        <button className="btn-icono" onClick={() => navigate(-1)} aria-label="Volver">
+          <ArrowLeft size={22} />
+        </button>
+      </div>
+
+      <header className="perfil-cabecera">
+        <Avatar nombre={miembro.nombre} size={80} />
+        <h1>{miembro.nombre}</h1>
+        {miembro.es_admin_global && <span className="etiqueta">Administradora</span>}
+        <div className="estadisticas">
+          <div>
+            <strong>{resenas.length}</strong>
+            <span>reseñas</span>
+          </div>
+          <div>
+            <strong>{promedio ? promedio.toFixed(1) : '—'}</strong>
+            <span>nota media</span>
+          </div>
+          <div>
+            <strong>{leyendo.length}</strong>
+            <span>leyendo</span>
+          </div>
+        </div>
+        <Link to={`/deseados?de=${miembro.id}`} className="btn btn-secundario btn-chico">
+          <Gift size={15} /> Ver su lista de deseados
+        </Link>
+      </header>
+
+      {leyendo.length > 0 && (
+        <section className="tarjeta">
+          <div className="tarjeta-etiqueta">
+            <BookOpen size={15} /> Está leyendo
+          </div>
+          <ul className="lista-simple">
+            {leyendo.map((a) => (
+              <li key={a.id}>
+                <Link to={`/libros/${a.libros.id}`} className="fila-enlace">
+                  <span className="fila-texto">
+                    <strong>{a.libros.titulo}</strong>
+                    <div className="barra barra-fina">
+                      <div className="barra-relleno" style={{ width: `${a.porcentaje}%` }} />
+                    </div>
+                  </span>
+                  <strong>{a.porcentaje}%</strong>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="tarjeta">
+        <div className="tarjeta-etiqueta">
+          <Star size={15} /> Reseñas
+        </div>
+        {resenas.length === 0 ? (
+          <p className="texto-suave">Todavía no escribió reseñas.</p>
         ) : (
-          <ul className="lista">
-            {miembros.map((m) => (
-              <li key={m.id} className="card">
-                <Link to={`/miembros/${m.id}`} className="teoria-dashboard-link">
-                  <strong>{m.nombre}</strong>
-                  {m.es_admin_global && <span className="badge">Admin</span>}
+          <ul className="lista-simple">
+            {resenas.map((r) => (
+              <li key={r.id}>
+                <Link to={`/libros/${r.libros?.id}?tab=resenas`} className="resena-mini">
+                  <strong>
+                    {r.libros?.titulo ?? 'Libro eliminado'} {!r.es_publico && <Lock size={12} />}
+                  </strong>
+                  <StarRatingDisplay valor={Number(r.calificacion)} size={14} />
+                  {r.comentario && <p className="texto-suave texto-chico recorte-2">{r.comentario}</p>}
+                  <span className="texto-suave texto-chico">{relativo(r.fecha_publicacion)}</span>
                 </Link>
               </li>
             ))}
           </ul>
         )}
-      </div>
-    </Layout>
-  )
-}
-
-function PerfilDeMiembro({ id }) {
-  const { perfil } = usePerfil()
-  const [miembro, setMiembro] = useState(null)
-  const [resenas, setResenas] = useState([])
-  const [avancesPublicos, setAvancesPublicos] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    async function cargar() {
-      setLoading(true)
-      const [{ data: perfilData }, { data: resenasData }, { data: avancesData }] = await Promise.all([
-        supabase.from('perfiles').select('*').eq('id', id).maybeSingle(),
-        supabase
-          .from('resenas')
-          .select('*, libros(id, titulo, autor)')
-          .eq('integrante_id', id)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('avance_lectura')
-          .select('*, libros(id, titulo)')
-          .eq('integrante_id', id)
-      ])
-
-      setMiembro(perfilData)
-      setResenas(resenasData ?? [])
-      // La base de datos ya filtra lo privado de otras personas; esto es solo para
-      // distinguir visualmente si sos vos misma viendo tu propio perfil.
-      setAvancesPublicos(avancesData ?? [])
-      setLoading(false)
-    }
-
-    cargar()
-  }, [id])
-
-  const esUnoMismo = perfil?.id === id
-
-  if (loading) {
-    return (
-      <Layout>
-        <p>Cargando...</p>
-      </Layout>
-    )
-  }
-
-  if (!miembro) {
-    return (
-      <Layout>
-        <p className="vacio">Esta persona ya no forma parte del club.</p>
-      </Layout>
-    )
-  }
-
-  return (
-    <Layout>
-      <div className="page">
-        <div className="bienvenida-card">
-          <h1>
-            <BookMarked size={20} /> {miembro.nombre}
-          </h1>
-          {miembro.es_admin_global && <span className="badge">Admin</span>}
-        </div>
-
-        <div className="card">
-          <h2 className="mes-titulo">
-            <BookMarked size={16} /> Lecturas {esUnoMismo ? '' : 'públicas'}
-          </h2>
-          {avancesPublicos.length === 0 ? (
-            <p className="vacio">
-              {esUnoMismo
-                ? 'No tenés lecturas activas.'
-                : 'No comparte su lectura actual, o no tiene ninguna en curso.'}
-            </p>
-          ) : (
-            <div className="mini-avances">
-              {avancesPublicos.map((a) => (
-                <Link key={a.id} to={`/libros?abrir=${a.libros?.id}`} className="mini-avance-chip">
-                  {!a.es_publico && <Lock size={11} />} {a.libros?.titulo}: {a.porcentaje}%
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="card">
-          <h2 className="mes-titulo">
-            <Star size={16} /> Reseñas
-          </h2>
-          {resenas.length === 0 ? (
-            <p className="vacio">Todavía no escribió reseñas.</p>
-          ) : (
-            <ul className="lista">
-              {resenas.map((r) => (
-                <li key={r.id} className="card">
-                  <Link to={`/libros?abrir=${r.libros?.id}`} className="teoria-dashboard-link">
-                    <strong>{r.libros?.titulo}</strong>
-                  </Link>
-                  <div className="estrellas">
-                    <StarRatingDisplay valor={Number(r.calificacion)} />
-                  </div>
-                  {r.comentario && <p>{r.comentario}</p>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-    </Layout>
+      </section>
+    </div>
   )
 }

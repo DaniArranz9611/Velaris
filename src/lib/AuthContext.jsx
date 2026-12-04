@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useState } from 'react'
-import { supabase } from '../lib/supabaseClient'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { supabase } from './supabaseClient'
 
 const AuthContext = createContext(undefined)
 
@@ -8,29 +8,30 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session)
+    let activo = true
+    supabase.auth
+      .getSession()
+      .then(({ data }) => activo && setSession(data?.session ?? null))
+      .catch(() => activo && setSession(null))
+      .finally(() => activo && setLoading(false))
+
+    const { data } = supabase.auth.onAuthStateChange((_evento, nueva) => {
+      setSession(nueva)
       setLoading(false)
     })
 
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session)
-    })
-
-    return () => subscription.subscription.unsubscribe()
+    return () => {
+      activo = false
+      data?.subscription?.unsubscribe()
+    }
   }, [])
 
-  return (
-    <AuthContext.Provider value={{ session, loading }}>
-      {children}
-    </AuthContext.Provider>
-  )
+  const valor = useMemo(() => ({ session, loading }), [session, loading])
+  return <AuthContext.Provider value={valor}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {
   const context = useContext(AuthContext)
-  if (context === undefined) {
-    throw new Error('useAuth debe usarse dentro de un AuthProvider')
-  }
+  if (context === undefined) throw new Error('useAuth debe usarse dentro de un AuthProvider')
   return context
 }

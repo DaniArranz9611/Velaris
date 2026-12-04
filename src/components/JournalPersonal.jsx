@@ -1,220 +1,144 @@
-import { useEffect, useState } from 'react'
-import { PlusCircle, Trash2, Pencil, Check, X, Lock, Globe2 } from 'lucide-react'
+import { useState } from 'react'
+import { Plus, Pencil, Trash2, Lock, Globe2, NotebookPen } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
-import { comprimirImagen } from '../lib/imageUtils'
-import { StarRatingInput, StarRatingDisplay } from './StarRating'
+import { q, useDatos } from '../lib/datos'
+import { fechaCorta, hoyISO } from '../lib/formato'
+import { subirImagen } from '../lib/imagenes'
+import { Campo, ErrorCarga, Esqueleto, Hoja, Interruptor, SelectorFoto, Vacio, useConfirmar, useToast } from './ui'
+import { StarRatingDisplay, StarRatingInput } from './StarRating'
 
-function hoyISO() {
-  return new Date().toISOString().slice(0, 10)
-}
-
+// Libros que cada una lee por su cuenta, fuera del club.
 export default function JournalPersonal() {
   const { perfil } = usePerfil()
-  const [libros, setLibros] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [titulo, setTitulo] = useState('')
-  const [autor, setAutor] = useState('')
-  const [calificacion, setCalificacion] = useState(5)
-  const [comentario, setComentario] = useState('')
-  const [fecha, setFecha] = useState(hoyISO())
-  const [esPublico, setEsPublico] = useState(false)
+  const toast = useToast()
+  const confirmar = useConfirmar()
+  const [form, setForm] = useState(null)
   const [foto, setFoto] = useState(null)
-  const [subiendo, setSubiendo] = useState(false)
-  const [error, setError] = useState('')
+  const [guardando, setGuardando] = useState(false)
 
-  async function cargar() {
-    const { data, error } = await supabase
-      .from('libro_journal_personal')
-      .select('*')
-      .eq('integrante_id', perfil.id)
-      .order('fecha_publicacion', { ascending: false })
-
-    if (error) setError(error.message)
-    else setLibros(data)
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    if (!perfil?.id) return
-    cargar()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [perfil?.id])
-
-  async function agregar(e) {
-    e.preventDefault()
-    setError('')
-    setSubiendo(true)
-
-    let foto_url = null
-    if (foto) {
-      const comprimida = await comprimirImagen(foto)
-      const nombreArchivo = `${perfil.id}/journal-${Date.now()}.jpg`
-      const { error: errorSubida } = await supabase.storage.from('resenas').upload(nombreArchivo, comprimida)
-      if (!errorSubida) {
-        const { data: publicUrlData } = supabase.storage.from('resenas').getPublicUrl(nombreArchivo)
-        foto_url = publicUrlData.publicUrl
-      }
-    }
-
-    const { error } = await supabase.from('libro_journal_personal').insert({
-      integrante_id: perfil.id,
-      titulo,
-      autor,
-      calificacion,
-      comentario,
-      fecha_publicacion: fecha,
-      es_publico: esPublico,
-      foto_url
-    })
-
-    setSubiendo(false)
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-
-    setTitulo('')
-    setAutor('')
-    setCalificacion(5)
-    setComentario('')
-    setFecha(hoyISO())
-    setEsPublico(false)
-    setFoto(null)
-    cargar()
-  }
-
-  async function borrar(id) {
-    if (!confirm('¿Eliminar este libro de tu journal personal?')) return
-    await supabase.from('libro_journal_personal').delete().eq('id', id)
-    cargar()
-  }
-
-  async function editar(id, cambios) {
-    await supabase.from('libro_journal_personal').update(cambios).eq('id', id)
-    cargar()
-  }
-
-  if (loading) return <p>Cargando tu journal...</p>
-
-  return (
-    <div className="card">
-      <h2 className="mes-titulo">Mi book journal personal (fuera del club)</h2>
-      <p className="vacio">
-        Libros que leíste por tu cuenta, sin que formen parte del catálogo compartido del club.
-        Podés dejarlos privados o hacerlos públicos para que el resto del club los vea.
-      </p>
-
-      <form onSubmit={agregar} className="form-inline">
-        <input
-          type="text"
-          placeholder="Título"
-          value={titulo}
-          onChange={(e) => setTitulo(e.target.value)}
-          required
-        />
-        <input
-          type="text"
-          placeholder="Autor (opcional)"
-          value={autor}
-          onChange={(e) => setAutor(e.target.value)}
-        />
-        <label>
-          Mi calificación:
-          <StarRatingInput valor={calificacion} onChange={setCalificacion} />
-        </label>
-        <textarea
-          placeholder="¿Qué te pareció? (opcional)"
-          value={comentario}
-          onChange={(e) => setComentario(e.target.value)}
-          rows={2}
-        />
-        <label>
-          Fecha:
-          <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} />
-        </label>
-        <label className="check-publico">
-          <input type="checkbox" checked={esPublico} onChange={(e) => setEsPublico(e.target.checked)} />
-          {esPublico ? <Globe2 size={14} /> : <Lock size={14} />} {esPublico ? 'Pública (el club la puede ver)' : 'Privada (solo vos la ves)'}
-        </label>
-        <label>
-          Agregar foto (opcional):
-          <input type="file" accept="image/*" onChange={(e) => setFoto(e.target.files[0])} />
-        </label>
-        <button type="submit" disabled={subiendo}>
-          <PlusCircle size={16} /> {subiendo ? 'Guardando...' : 'Agregar a mi journal'}
-        </button>
-      </form>
-
-      {error && <p className="error">{error}</p>}
-
-      {libros.length === 0 ? (
-        <p className="vacio">Todavía no agregaste libros a tu journal personal.</p>
-      ) : (
-        <ul className="lista">
-          {libros.map((l) => (
-            <EntradaJournal key={l.id} l={l} onBorrar={borrar} onEditar={editar} />
-          ))}
-        </ul>
-      )}
-    </div>
+  const { datos, cargando, error, recargar } = useDatos(
+    () =>
+      q(
+        supabase
+          .from('libro_journal_personal')
+          .select('*')
+          .eq('integrante_id', perfil.id)
+          .order('fecha_publicacion', { ascending: false })
+      ),
+    [perfil?.id]
   )
-}
 
-function EntradaJournal({ l, onBorrar, onEditar }) {
-  const [editando, setEditando] = useState(false)
-  const [titulo, setTitulo] = useState(l.titulo)
-  const [autor, setAutor] = useState(l.autor ?? '')
-  const [calificacion, setCalificacion] = useState(Number(l.calificacion) || 5)
-  const [comentario, setComentario] = useState(l.comentario ?? '')
-  const [esPublico, setEsPublico] = useState(l.es_publico ?? false)
-
-  function guardar() {
-    onEditar(l.id, { titulo, autor, calificacion, comentario, es_publico: esPublico })
-    setEditando(false)
+  async function guardar(e) {
+    e.preventDefault()
+    setGuardando(true)
+    try {
+      const foto_url = foto ? await subirImagen('resenas', foto, perfil.id, 'journal') : form.foto_url ?? null
+      const campos = {
+        titulo: form.titulo.trim(),
+        autor: form.autor.trim() || null,
+        calificacion: Math.round(form.calificacion * 10) / 10,
+        comentario: form.comentario.trim() || null,
+        fecha_publicacion: form.fecha_publicacion,
+        es_publico: form.es_publico,
+        foto_url
+      }
+      const { error } = form.id
+        ? await supabase.from('libro_journal_personal').update(campos).eq('id', form.id)
+        : await supabase.from('libro_journal_personal').insert({ ...campos, integrante_id: perfil.id })
+      if (error) throw error
+      toast.ok(form.id ? 'Guardado' : 'Agregado a tu journal')
+      setForm(null)
+      setFoto(null)
+      recargar()
+    } catch (err) {
+      toast.error(err)
+    } finally {
+      setGuardando(false)
+    }
   }
 
-  if (editando) {
-    return (
-      <li className="card">
-        <input type="text" value={titulo} onChange={(e) => setTitulo(e.target.value)} />
-        <input type="text" value={autor} onChange={(e) => setAutor(e.target.value)} placeholder="Autor" />
-        <StarRatingInput valor={calificacion} onChange={setCalificacion} />
-        <textarea value={comentario} onChange={(e) => setComentario(e.target.value)} rows={2} />
-        <label className="check-publico">
-          <input type="checkbox" checked={esPublico} onChange={(e) => setEsPublico(e.target.checked)} />
-          {esPublico ? <Globe2 size={14} /> : <Lock size={14} />} {esPublico ? 'Pública' : 'Privada'}
-        </label>
-        <div className="teoria-acciones-editar">
-          <button onClick={guardar}>
-            <Check size={14} /> Guardar
-          </button>
-          <button className="boton-secundario" onClick={() => setEditando(false)}>
-            <X size={14} /> Cancelar
-          </button>
-        </div>
-      </li>
-    )
+  async function borrar(l) {
+    if (!(await confirmar({ titulo: `¿Quitar "${l.titulo}" de tu journal?` }))) return
+    const { error } = await supabase.from('libro_journal_personal').delete().eq('id', l.id)
+    if (error) return toast.error(error)
+    recargar()
   }
+
+  if (cargando) return <Esqueleto filas={2} />
+  if (error) return <ErrorCarga mensaje={error} onReintentar={recargar} />
 
   return (
-    <li className="card">
-      <div className="lista-header">
-        <strong>{l.titulo}</strong>
-        {l.autor && <span className="libro-autor"> — {l.autor}</span>}
-        <span className="fecha-movimiento">{new Date(l.fecha_publicacion + 'T00:00:00').toLocaleDateString('es-AR')}</span>
-        {l.es_publico ? <span className="badge"><Globe2 size={11} /> Pública</span> : <span className="badge"><Lock size={11} /> Privada</span>}
-        <button className="btn-link" onClick={() => setEditando(true)}>
-          <Pencil size={13} />
-        </button>
-        <button className="btn-link rojo" onClick={() => onBorrar(l.id)}>
-          <Trash2 size={13} />
-        </button>
-      </div>
-      {l.calificacion && <StarRatingDisplay valor={Number(l.calificacion)} />}
-      {l.comentario && <p>{l.comentario}</p>}
-      {l.foto_url && <img src={l.foto_url} alt="" className="resena-foto" />}
-    </li>
+    <div className="pila">
+      <p className="texto-suave texto-chico">Libros que leíste por tu cuenta, fuera del club. Por defecto solo los ves vos.</p>
+      <button
+        className="btn btn-primario btn-ancho"
+        onClick={() => setForm({ titulo: '', autor: '', calificacion: 4, comentario: '', fecha_publicacion: hoyISO(), es_publico: false })}
+      >
+        <Plus size={18} /> Agregar lectura
+      </button>
+
+      {datos.length === 0 ? (
+        <Vacio icono={NotebookPen} titulo="Tu journal está vacío" />
+      ) : (
+        datos.map((l) => (
+          <article key={l.id} className="tarjeta publicacion">
+            <header className="publicacion-cabecera">
+              <div className="fila-texto">
+                <strong className="titulo-libro-chico">{l.titulo}</strong>
+                <span className="texto-suave texto-chico">
+                  {l.autor && `${l.autor} · `}
+                  {fechaCorta(l.fecha_publicacion)} · {l.es_publico ? <><Globe2 size={11} /> Pública</> : <><Lock size={11} /> Privada</>}
+                </span>
+              </div>
+              <div className="acciones-chicas">
+                <button
+                  className="btn-icono btn-icono-chico"
+                  onClick={() => setForm({ ...l, autor: l.autor ?? '', comentario: l.comentario ?? '', calificacion: Number(l.calificacion) || 4 })}
+                  aria-label="Editar"
+                >
+                  <Pencil size={15} />
+                </button>
+                <button className="btn-icono btn-icono-chico" onClick={() => borrar(l)} aria-label="Eliminar">
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            </header>
+            {l.calificacion && <StarRatingDisplay valor={Number(l.calificacion)} size={14} />}
+            {l.comentario && <p className="publicacion-texto">{l.comentario}</p>}
+            {l.foto_url && <img src={l.foto_url} alt="" className="publicacion-foto" loading="lazy" decoding="async" />}
+          </article>
+        ))
+      )}
+
+      <Hoja abierta={!!form} onCerrar={() => { setForm(null); setFoto(null) }} titulo={form?.id ? 'Editar lectura' : 'Nueva lectura'}>
+        {form && (
+          <form className="form" onSubmit={guardar}>
+            <Campo etiqueta="Título">
+              <input value={form.titulo} onChange={(e) => setForm({ ...form, titulo: e.target.value })} required autoFocus maxLength={200} />
+            </Campo>
+            <Campo etiqueta="Autor/a">
+              <input value={form.autor} onChange={(e) => setForm({ ...form, autor: e.target.value })} placeholder="Opcional" maxLength={200} />
+            </Campo>
+            <Campo etiqueta="Mi calificación">
+              <StarRatingInput valor={form.calificacion} onChange={(v) => setForm({ ...form, calificacion: v })} />
+            </Campo>
+            <Campo etiqueta="¿Qué te pareció?">
+              <textarea rows={3} value={form.comentario} onChange={(e) => setForm({ ...form, comentario: e.target.value })} maxLength={5000} />
+            </Campo>
+            <Campo etiqueta="Fecha">
+              <input type="date" value={form.fecha_publicacion} onChange={(e) => setForm({ ...form, fecha_publicacion: e.target.value })} />
+            </Campo>
+            <Interruptor activo={form.es_publico} onCambiar={(v) => setForm({ ...form, es_publico: v })}>
+              {form.es_publico ? 'Visible para el club' : 'Solo yo la veo'}
+            </Interruptor>
+            <SelectorFoto archivo={foto} onCambiar={setFoto} actual={form.foto_url} />
+            <button className="btn btn-primario btn-grande" disabled={guardando}>
+              {guardando ? 'Guardando…' : 'Guardar'}
+            </button>
+          </form>
+        )}
+      </Hoja>
+    </div>
   )
 }

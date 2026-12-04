@@ -1,223 +1,157 @@
-import { useEffect, useState } from 'react'
-import { Gift, PlusCircle, Pencil, Trash2, X, Sparkles } from 'lucide-react'
+import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Gift, Plus, Pencil, Trash2, Sparkles } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
-import { comprimirImagen } from '../lib/imageUtils'
-import Layout from '../components/Layout'
+import { q, useDatos, useTiempoReal } from '../lib/datos'
+import { subirImagen } from '../lib/imagenes'
+import { Avatar, Cabecera, Campo, ErrorCarga, Esqueleto, Hoja, SelectorFoto, Vacio, useConfirmar, useToast } from '../components/ui'
 
 export default function DeseadosPage() {
   const { perfil } = usePerfil()
-  const [integrantes, setIntegrantes] = useState([])
-  const [deseados, setDeseados] = useState([])
-  const [seleccionadoId, setSeleccionadoId] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  const [titulo, setTitulo] = useState('')
-  const [autor, setAutor] = useState('')
-  const [nota, setNota] = useState('')
+  const toast = useToast()
+  const confirmar = useConfirmar()
+  const [params] = useSearchParams()
+  const [elegida, setElegida] = useState(params.get('de'))
+  const [form, setForm] = useState(null)
   const [portada, setPortada] = useState(null)
-  const [subiendo, setSubiendo] = useState(false)
-  const [editandoId, setEditandoId] = useState(null)
+  const [guardando, setGuardando] = useState(false)
 
-  async function cargar() {
-    setLoading(true)
-    const [{ data: perfilesData }, { data: deseadosData, error: errorDeseados }] = await Promise.all([
-      supabase.from('perfiles').select('id, nombre').order('nombre'),
-      supabase.from('libros_deseados').select('*').order('created_at', { ascending: false })
+  const { datos, cargando, error, recargar } = useDatos(async () => {
+    const [integrantes, deseados] = await Promise.all([
+      q(supabase.from('perfiles').select('id, nombre').order('nombre')),
+      q(supabase.from('libros_deseados').select('*').order('created_at', { ascending: false }))
     ])
-    if (errorDeseados) setError(errorDeseados.message)
-    setIntegrantes(perfilesData ?? [])
-    setDeseados(deseadosData ?? [])
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    cargar()
-
-    const canal = supabase
-      .channel('libros-deseados')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'libros_deseados' }, () => cargar())
-      .subscribe()
-
-    return () => supabase.removeChannel(canal)
+    return { integrantes, deseados }
   }, [])
 
-  useEffect(() => {
-    if (!seleccionadoId && perfil?.id) setSeleccionadoId(perfil.id)
-  }, [perfil?.id, seleccionadoId])
+  useTiempoReal('deseados', ['libros_deseados'], recargar)
 
-  function limpiarForm() {
-    setTitulo('')
-    setAutor('')
-    setNota('')
-    setPortada(null)
-    setEditandoId(null)
-  }
+  const seleccionada = elegida ?? perfil?.id
+  const esPropia = seleccionada === perfil?.id
 
-  async function guardar(event) {
-    event.preventDefault()
-    setError('')
-    setSubiendo(true)
-
-    let portada_url = editandoId ? deseados.find((d) => d.id === editandoId)?.portada_url ?? null : null
-
-    if (portada) {
-      const comprimida = await comprimirImagen(portada)
-      const nombreArchivo = `${perfil.id}/${Date.now()}.jpg`
-      const { error: errorSubida } = await supabase.storage.from('deseados').upload(nombreArchivo, comprimida)
-      if (errorSubida) {
-        setError(errorSubida.message)
-        setSubiendo(false)
-        return
-      }
-      const { data: publicUrlData } = supabase.storage.from('deseados').getPublicUrl(nombreArchivo)
-      portada_url = publicUrlData.publicUrl
+  async function guardar(e) {
+    e.preventDefault()
+    setGuardando(true)
+    try {
+      const portada_url = portada ? await subirImagen('deseados', portada, perfil.id, 'portada') : form.portada_url ?? null
+      const campos = { titulo: form.titulo.trim(), autor: form.autor.trim() || null, nota: form.nota.trim() || null, portada_url }
+      const { error } = form.id
+        ? await supabase.from('libros_deseados').update(campos).eq('id', form.id)
+        : await supabase.from('libros_deseados').insert({ ...campos, integrante_id: perfil.id })
+      if (error) throw error
+      toast.ok(form.id ? 'Guardado' : 'Agregado a tu lista ✨')
+      setForm(null)
+      setPortada(null)
+      recargar()
+    } catch (err) {
+      toast.error(err)
+    } finally {
+      setGuardando(false)
     }
-
-    if (editandoId) {
-      const { error } = await supabase
-        .from('libros_deseados')
-        .update({ titulo, autor, nota, portada_url })
-        .eq('id', editandoId)
-      if (error) {
-        setError(error.message)
-        setSubiendo(false)
-        return
-      }
-    } else {
-      const { error } = await supabase.from('libros_deseados').insert({
-        integrante_id: perfil.id,
-        titulo,
-        autor,
-        nota,
-        portada_url
-      })
-      if (error) {
-        setError(error.message)
-        setSubiendo(false)
-        return
-      }
-    }
-
-    setSubiendo(false)
-    limpiarForm()
-    cargar()
   }
 
-  function empezarEdicion(d) {
-    setEditandoId(d.id)
-    setTitulo(d.titulo)
-    setAutor(d.autor ?? '')
-    setNota(d.nota ?? '')
-    setPortada(null)
+  async function eliminar(d) {
+    if (!(await confirmar({ titulo: `¿Quitar "${d.titulo}"?`, aceptar: 'Quitar' }))) return
+    const { error } = await supabase.from('libros_deseados').delete().eq('id', d.id)
+    if (error) return toast.error(error)
+    recargar()
   }
 
-  async function eliminar(id) {
-    if (!confirm('¿Eliminar este libro deseado?')) return
-    const { error } = await supabase.from('libros_deseados').delete().eq('id', id)
-    if (error) setError(error.message)
-    cargar()
-  }
-
-  if (loading) return null
-
-  const deseadosDeSeleccionado = deseados.filter((d) => d.integrante_id === seleccionadoId)
-  const esPropia = seleccionadoId === perfil?.id
+  const integrantes = datos?.integrantes ?? []
+  const deseados = datos?.deseados ?? []
+  const lista = deseados.filter((d) => d.integrante_id === seleccionada)
+  const nombre = integrantes.find((i) => i.id === seleccionada)?.nombre
 
   return (
-    <Layout>
-      <div className="page">
-        <h1><Gift size={22} /> Lista de deseados</h1>
-        <p className="vacio">
-          Elegí a alguien de la lista y descubrí qué libros le gustaría recibir de regalo. Cada persona arma y edita solo la suya.
-        </p>
-
-        <div className="card deseados-selector">
-          {integrantes.map((i) => (
-            <button
-              key={i.id}
-              type="button"
-              className={i.id === seleccionadoId ? 'chip-persona activo' : 'chip-persona'}
-              onClick={() => setSeleccionadoId(i.id)}
-            >
-              {i.nombre} {i.id === perfil?.id && '(vos)'}
+    <div className="pagina">
+      <Cabecera
+        icono={Gift}
+        titulo="Deseados"
+        subtitulo="Ideas de regalo para cada una"
+        accion={
+          esPropia && (
+            <button className="btn btn-primario btn-chico" onClick={() => setForm({ titulo: '', autor: '', nota: '' })}>
+              <Plus size={16} /> Deseo
             </button>
-          ))}
-        </div>
+          )
+        }
+      />
 
-        {error && <p className="error">{error}</p>}
+      {error && <ErrorCarga mensaje={error} onReintentar={recargar} />}
 
-        {esPropia && (
-          <form onSubmit={guardar} className="card form-inline">
-            <h2 className="mes-titulo">{editandoId ? 'Editar deseado' : 'Agregar un libro deseado'}</h2>
-            <input
-              type="text"
-              placeholder="Título"
-              value={titulo}
-              onChange={(e) => setTitulo(e.target.value)}
-              required
-            />
-            <input
-              type="text"
-              placeholder="Autor (opcional)"
-              value={autor}
-              onChange={(e) => setAutor(e.target.value)}
-            />
-            <textarea
-              placeholder="Nota (edición, dónde conseguirlo, etc. — opcional)"
-              value={nota}
-              onChange={(e) => setNota(e.target.value)}
-              rows={2}
-            />
-            <label>
-              Portada (opcional):
-              <input type="file" accept="image/*" onChange={(e) => setPortada(e.target.files[0])} />
-            </label>
-            <div className="teoria-acciones-editar">
-              <button type="submit" disabled={subiendo}>
-                <PlusCircle size={16} /> {subiendo ? 'Guardando...' : editandoId ? 'Guardar cambios' : 'Agregar a mis deseados'}
-              </button>
-              {editandoId && (
-                <button type="button" className="boton-secundario" onClick={limpiarForm}>
-                  <X size={14} /> Cancelar
+      {cargando ? (
+        <Esqueleto filas={2} alto={160} />
+      ) : (
+        <>
+          <div className="carrusel-personas" role="tablist">
+            {integrantes.map((i) => {
+              const cuenta = deseados.filter((d) => d.integrante_id === i.id).length
+              return (
+                <button key={i.id} role="tab" aria-selected={i.id === seleccionada} className={`persona ${i.id === seleccionada ? 'activa' : ''}`} onClick={() => setElegida(i.id)}>
+                  <Avatar nombre={i.nombre} size={48} />
+                  <span>{i.id === perfil?.id ? 'Yo' : i.nombre.split(' ')[0]}</span>
+                  {cuenta > 0 && <span className="persona-cuenta">{cuenta}</span>}
                 </button>
-              )}
+              )
+            })}
+          </div>
+
+          {lista.length === 0 ? (
+            <Vacio icono={Gift} titulo={esPropia ? 'Tu lista está vacía' : `${nombre ?? 'Esta persona'} no agregó deseos todavía`}>
+              {esPropia && 'Agregá los libros que te encantaría recibir.'}
+            </Vacio>
+          ) : (
+            <div className="grilla-portadas">
+              {lista.map((d) => (
+                <article key={d.id} className="portada-tarjeta">
+                  {d.portada_url ? (
+                    <img src={d.portada_url} alt="" className="portada" loading="lazy" decoding="async" />
+                  ) : (
+                    <div className="portada portada-vacia">
+                      <Sparkles size={22} />
+                      <span>{d.titulo}</span>
+                    </div>
+                  )}
+                  <strong className="portada-titulo">{d.titulo}</strong>
+                  {d.autor && <span className="texto-suave texto-chico">{d.autor}</span>}
+                  {d.nota && <span className="texto-chico portada-nota">{d.nota}</span>}
+                  {esPropia && (
+                    <div className="acciones-chicas">
+                      <button className="btn-icono btn-icono-chico" onClick={() => setForm({ ...d, autor: d.autor ?? '', nota: d.nota ?? '' })} aria-label="Editar">
+                        <Pencil size={14} />
+                      </button>
+                      <button className="btn-icono btn-icono-chico" onClick={() => eliminar(d)} aria-label="Quitar">
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  )}
+                </article>
+              ))}
             </div>
+          )}
+        </>
+      )}
+
+      <Hoja abierta={!!form} onCerrar={() => { setForm(null); setPortada(null) }} titulo={form?.id ? 'Editar deseo' : 'Nuevo deseo'}>
+        {form && (
+          <form className="form" onSubmit={guardar}>
+            <Campo etiqueta="Título">
+              <input value={form.titulo} onChange={(e) => setForm({ ...form, titulo: e.target.value })} required autoFocus maxLength={200} />
+            </Campo>
+            <Campo etiqueta="Autor/a">
+              <input value={form.autor} onChange={(e) => setForm({ ...form, autor: e.target.value })} placeholder="Opcional" maxLength={200} />
+            </Campo>
+            <Campo etiqueta="Nota">
+              <textarea rows={2} value={form.nota} onChange={(e) => setForm({ ...form, nota: e.target.value })} placeholder="Edición, dónde conseguirlo…" maxLength={500} />
+            </Campo>
+            <SelectorFoto archivo={portada} onCambiar={setPortada} actual={form.portada_url} etiqueta="Agregar portada" />
+            <button className="btn btn-primario btn-grande" disabled={guardando}>
+              {guardando ? 'Guardando…' : form.id ? 'Guardar cambios' : 'Agregar a mi lista'}
+            </button>
           </form>
         )}
-
-        {deseadosDeSeleccionado.length === 0 ? (
-          <p className="vacio">
-            {esPropia ? 'Todavía no agregaste libros a tu lista de deseados.' : 'Esta persona todavía no tiene libros deseados.'}
-          </p>
-        ) : (
-          <div className="deseados-grid">
-            {deseadosDeSeleccionado.map((d) => (
-              <div key={d.id} className="card deseado-card">
-                {d.portada_url ? (
-                  <img src={d.portada_url} alt="" className="deseado-portada" />
-                ) : (
-                  <div className="deseado-portada deseado-portada-vacia"><Sparkles size={20} /></div>
-                )}
-                <strong>{d.titulo}</strong>
-                {d.autor && <span className="libro-autor">{d.autor}</span>}
-                {d.nota && <p>{d.nota}</p>}
-                {esPropia && (
-                  <div className="teoria-acciones-editar">
-                    <button className="boton-secundario" onClick={() => empezarEdicion(d)}>
-                      <Pencil size={13} /> Editar
-                    </button>
-                    <button className="boton-secundario peligro" onClick={() => eliminar(d.id)}>
-                      <Trash2 size={13} /> Eliminar
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </Layout>
+      </Hoja>
+    </div>
   )
 }

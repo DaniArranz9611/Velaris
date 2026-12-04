@@ -1,383 +1,255 @@
-import { useEffect, useState } from 'react'
-import { Wallet2, PlusCircle, Receipt, Pencil, Trash2, X } from 'lucide-react'
+import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Wallet2, Plus, Receipt, TrendingUp, TrendingDown, Trash2, Image as ImageIcon } from 'lucide-react'
 import { supabase } from '../lib/supabaseClient'
 import { usePerfil } from '../lib/PerfilContext'
-import Layout from '../components/Layout'
-import ListasCompras from '../components/ListasCompras'
+import { q, useDatos, useTiempoReal } from '../lib/datos'
+import { dinero, fechaCorta, hoyISO, mesActualISO, nombreMes } from '../lib/formato'
+import { subirImagen, urlVisible } from '../lib/imagenes'
+import { Cabecera, Campo, ErrorCarga, Esqueleto, Hoja, Segmentado, SelectorFoto, Vacio, useConfirmar, useToast } from '../components/ui'
 import CuotasMensuales from '../components/CuotasMensuales'
-import { comprimirImagen } from '../lib/imageUtils'
-
-function mesActualISO() {
-  const hoy = new Date()
-  return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-01`
-}
-
-function formatoMes(mesISO) {
-  const [anio, mes] = mesISO.split('-')
-  const nombres = [
-    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
-    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
-  ]
-  return `${nombres[Number(mes) - 1]} ${anio}`
-}
+import ListasCompras from '../components/ListasCompras'
 
 export default function ContabilidadPage() {
   const { perfil, puede } = usePerfil()
-  const [movimientos, setMovimientos] = useState([])
-  const [eventos, setEventos] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [subiendo, setSubiendo] = useState(false)
-
-  const [tipo, setTipo] = useState('ingreso')
-  const [descripcion, setDescripcion] = useState('')
-  const [categoria, setCategoria] = useState('')
-  const [monto, setMonto] = useState('')
-  const [fecha, setFecha] = useState(new Date().toISOString().slice(0, 10))
-  const [eventoId, setEventoId] = useState('')
-  const [ticket, setTicket] = useState(null)
-
-  const [editandoId, setEditandoId] = useState(null)
-  const [editTipo, setEditTipo] = useState('ingreso')
-  const [editDescripcion, setEditDescripcion] = useState('')
-  const [editCategoria, setEditCategoria] = useState('')
-  const [editMonto, setEditMonto] = useState('')
-  const [editFecha, setEditFecha] = useState('')
-  const [editEventoId, setEditEventoId] = useState('')
-
+  const toast = useToast()
+  const confirmar = useConfirmar()
   const puedeEditar = puede('contabilidad', 'editar')
   const puedeEliminar = puede('contabilidad', 'administrar')
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') ?? 'movimientos'
+  const [form, setForm] = useState(null)
+  const [ticket, setTicket] = useState(null)
+  const [guardando, setGuardando] = useState(false)
+  const [verTicket, setVerTicket] = useState(null)
 
-  async function cargar() {
-    setLoading(true)
-    const [{ data: movimientosData, error: e1 }, { data: eventosData, error: e2 }] = await Promise.all([
-      supabase.from('movimientos').select('*, eventos(titulo)').order('fecha', { ascending: false }),
-      supabase.from('eventos').select('id, titulo').order('fecha', { ascending: false })
+  const { datos, cargando, error, recargar } = useDatos(async () => {
+    const [movimientos, eventos] = await Promise.all([
+      q(supabase.from('movimientos').select('*, eventos(titulo)').order('fecha', { ascending: false }).order('created_at', { ascending: false })),
+      q(supabase.from('eventos').select('id, titulo, fecha').order('fecha', { ascending: false }))
     ])
-
-    if (e1 || e2) {
-      setError((e1 || e2).message)
-    } else {
-      setMovimientos(movimientosData)
-      setEventos(eventosData)
-    }
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    cargar()
+    return { movimientos, eventos }
   }, [])
 
-  async function agregarMovimiento(event) {
-    event.preventDefault()
-    setError('')
-    setSubiendo(true)
+  useTiempoReal('movimientos', ['movimientos'], recargar)
 
-    let ticket_url = null
+  const movimientos = datos?.movimientos ?? []
+  const eventos = datos?.eventos ?? []
+  const mes = mesActualISO().slice(0, 7)
+  const signo = (m) => (m.tipo === 'ingreso' ? 1 : -1) * Number(m.monto)
+  const saldo = movimientos.reduce((acc, m) => acc + signo(m), 0)
+  const delMes = movimientos.filter((m) => m.fecha.slice(0, 7) === mes)
+  const ingresosMes = delMes.filter((m) => m.tipo === 'ingreso').reduce((a, m) => a + Number(m.monto), 0)
+  const gastosMes = delMes.filter((m) => m.tipo === 'egreso').reduce((a, m) => a + Number(m.monto), 0)
 
-    if (ticket) {
-      const comprimido = await comprimirImagen(ticket)
-      const nombreArchivo = `${perfil.id}/${Date.now()}.jpg`
-      const { error: errorSubida } = await supabase.storage.from('tickets').upload(nombreArchivo, comprimido)
-
-      if (errorSubida) {
-        setError(errorSubida.message)
-        setSubiendo(false)
-        return
-      }
-
-      const { data: publicUrlData } = supabase.storage.from('tickets').getPublicUrl(nombreArchivo)
-      ticket_url = publicUrlData.publicUrl
-    }
-
-    const { error } = await supabase.from('movimientos').insert({
-      tipo,
-      descripcion,
-      categoria,
-      monto: Number(monto),
-      fecha,
-      evento_id: eventoId || null,
-      ticket_url,
-      creado_por: perfil?.id
-    })
-
-    setSubiendo(false)
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-
-    setDescripcion('')
-    setCategoria('')
-    setMonto('')
-    setEventoId('')
-    setTicket(null)
-    cargar()
-  }
-
-  function empezarEdicion(m) {
-    setEditandoId(m.id)
-    setEditTipo(m.tipo)
-    setEditDescripcion(m.descripcion)
-    setEditCategoria(m.categoria ?? '')
-    setEditMonto(String(m.monto))
-    setEditFecha(m.fecha)
-    setEditEventoId(m.evento_id ?? '')
-  }
-
-  function cancelarEdicion() {
-    setEditandoId(null)
-  }
-
-  async function guardarEdicion(event) {
-    event.preventDefault()
-    setError('')
-    const { error } = await supabase
-      .from('movimientos')
-      .update({
-        tipo: editTipo,
-        descripcion: editDescripcion,
-        categoria: editCategoria,
-        monto: Number(editMonto),
-        fecha: editFecha,
-        evento_id: editEventoId || null
-      })
-      .eq('id', editandoId)
-
-    if (error) {
-      setError(error.message)
-      return
-    }
-    setEditandoId(null)
-    cargar()
-  }
-
-  async function eliminarMovimiento(id) {
-    if (!confirm('¿Eliminar este movimiento?')) return
-    const { error } = await supabase.from('movimientos').delete().eq('id', id)
-    if (error) setError(error.message)
-    cargar()
-  }
-
-  const mesActual = mesActualISO()
-  const movimientosDelMes = movimientos.filter((m) => m.fecha.slice(0, 7) === mesActual.slice(0, 7))
-
-  const recaudadoMes = movimientosDelMes
-    .filter((m) => m.tipo === 'ingreso')
-    .reduce((acc, m) => acc + Number(m.monto), 0)
-  const gastadoMes = movimientosDelMes
-    .filter((m) => m.tipo === 'egreso')
-    .reduce((acc, m) => acc + Number(m.monto), 0)
-
-  const saldoTotal = movimientos.reduce(
-    (acc, m) => acc + (m.tipo === 'ingreso' ? Number(m.monto) : -Number(m.monto)),
-    0
-  )
-
-  const movimientosPorMes = movimientos.reduce((acc, m) => {
-    const clave = m.fecha.slice(0, 7)
-    if (!acc[clave]) acc[clave] = []
-    acc[clave].push(m)
+  const porMes = movimientos.reduce((acc, m) => {
+    ;(acc[m.fecha.slice(0, 7)] ??= []).push(m)
     return acc
   }, {})
+  for (const lista of Object.values(porMes)) lista.sort((a, b) => b.fecha.localeCompare(a.fecha) || String(b.created_at).localeCompare(String(a.created_at)))
 
-  const gastoPorEvento = movimientos
-    .filter((m) => m.tipo === 'egreso' && m.evento_id)
-    .reduce((acc, m) => {
-      const clave = m.eventos?.titulo ?? 'Evento eliminado'
-      acc[clave] = (acc[clave] ?? 0) + Number(m.monto)
-      return acc
-    }, {})
+  function nuevo() {
+    setForm({ tipo: 'egreso', descripcion: '', categoria: '', monto: '', fecha: hoyISO(), evento_id: '' })
+  }
+
+  async function guardar(e) {
+    e.preventDefault()
+    const monto = Number(String(form.monto).replace(',', '.'))
+    if (!(monto > 0)) return toast.error('El monto tiene que ser mayor a 0.')
+    setGuardando(true)
+    try {
+      const ticket_url = ticket ? await subirImagen('tickets', ticket, perfil.id, 'ticket') : form.ticket_url ?? null
+      const campos = {
+        tipo: form.tipo,
+        descripcion: form.descripcion.trim(),
+        categoria: form.categoria.trim() || null,
+        monto,
+        fecha: form.fecha,
+        evento_id: form.evento_id || null,
+        ticket_url
+      }
+      const { data, error } = form.id
+        ? await supabase.from('movimientos').update(campos).eq('id', form.id).select('id')
+        : await supabase.from('movimientos').insert({ ...campos, creado_por: perfil.id }).select('id')
+      if (error) throw error
+      if (!data?.length) throw new Error('No tenés permiso para modificar movimientos.')
+      toast.ok(form.id ? 'Movimiento actualizado' : 'Movimiento registrado')
+      setForm(null)
+      setTicket(null)
+      recargar()
+    } catch (err) {
+      toast.error(err)
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  async function eliminar() {
+    if (!(await confirmar({ titulo: '¿Eliminar este movimiento?', mensaje: `${form.descripcion} · ${dinero(form.monto)}. El saldo se recalcula.` }))) return
+    const { data, error } = await supabase.from('movimientos').delete().eq('id', form.id).select('id')
+    if (error) return toast.error(error)
+    if (!data?.length) return toast.error('Solo una administradora de contabilidad puede eliminar movimientos.')
+    toast.ok('Movimiento eliminado')
+    setForm(null)
+    recargar()
+  }
+
+  async function abrirTicket(url) {
+    setVerTicket({ cargando: true })
+    setVerTicket({ url: await urlVisible(url) })
+  }
 
   return (
-    <Layout>
-      <div className="page">
-        <h1><Wallet2 size={22} /> Contabilidad</h1>
-
-        <div className="resumen-grid">
-          <div className="card resumen-item">
-            <span className="resumen-label">Recaudado este mes</span>
-            <span className="resumen-valor verde">${recaudadoMes.toFixed(2)}</span>
-          </div>
-          <div className="card resumen-item">
-            <span className="resumen-label">Gastado este mes</span>
-            <span className="resumen-valor rojo">${gastadoMes.toFixed(2)}</span>
-          </div>
-          <div className="card resumen-item">
-            <span className="resumen-label">Saldo actual</span>
-            <span className={`resumen-valor ${saldoTotal >= 0 ? 'verde' : 'rojo'}`}>
-              ${saldoTotal.toFixed(2)}
-            </span>
-          </div>
-        </div>
-
-        <CuotasMensuales />
-
-        {puedeEditar && (
-          <form onSubmit={agregarMovimiento} className="card form-inline">
-            <label>
-              Tipo
-              <select value={tipo} onChange={(e) => setTipo(e.target.value)}>
-                <option value="ingreso">Ingreso (ej: cuota)</option>
-                <option value="egreso">Egreso (ej: gasto de evento)</option>
-              </select>
-            </label>
-            <input
-              type="text"
-              placeholder="Descripción"
-              value={descripcion}
-              onChange={(e) => setDescripcion(e.target.value)}
-              required
-            />
-            <input
-              type="text"
-              placeholder="Categoría (ej: libro, comida, alquiler)"
-              value={categoria}
-              onChange={(e) => setCategoria(e.target.value)}
-            />
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              placeholder="Monto"
-              value={monto}
-              onChange={(e) => setMonto(e.target.value)}
-              required
-            />
-            <input
-              type="date"
-              value={fecha}
-              onChange={(e) => setFecha(e.target.value)}
-              required
-            />
-            <select value={eventoId} onChange={(e) => setEventoId(e.target.value)}>
-              <option value="">Sin evento asociado</option>
-              {eventos.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.titulo}
-                </option>
-              ))}
-            </select>
-            <label>
-              Foto del ticket/recibo (opcional):
-              <input type="file" accept="image/*" onChange={(e) => setTicket(e.target.files[0])} />
-            </label>
-            <button type="submit" disabled={subiendo}>
-              <PlusCircle size={16} /> {subiendo ? 'Guardando...' : 'Registrar movimiento'}
+    <div className="pagina">
+      <Cabecera
+        icono={Wallet2}
+        titulo="Cuentas"
+        subtitulo="Caja del club"
+        accion={
+          puedeEditar && tab === 'movimientos' && (
+            <button className="btn btn-primario btn-chico" onClick={nuevo}>
+              <Plus size={16} /> Movimiento
             </button>
-          </form>
-        )}
+          )
+        }
+      />
 
-        {Object.keys(gastoPorEvento).length > 0 && (
-          <div className="card">
-            <h2 className="mes-titulo"><Receipt size={16} /> Gasto por juntada/evento</h2>
-            <ul className="lista">
-              {Object.entries(gastoPorEvento).map(([titulo, total]) => (
-                <li key={titulo} className="movimiento-item">
-                  <strong>{titulo}</strong>
-                  <span className="rojo">${total.toFixed(2)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+      <section className="tarjeta tarjeta-destacada saldo-tarjeta">
+        <span className="texto-suave texto-chico">Saldo actual</span>
+        {cargando ? <div className="esqueleto" style={{ height: 40, width: 160 }} /> : <strong className={`monto-enorme ${saldo >= 0 ? '' : 'negativo'}`}>{dinero(saldo)}</strong>}
+        <div className="saldo-mes">
+          <span>
+            <TrendingUp size={14} className="positivo" /> {dinero(ingresosMes)} <span className="texto-suave">entró este mes</span>
+          </span>
+          <span>
+            <TrendingDown size={14} className="negativo" /> {dinero(gastosMes)} <span className="texto-suave">salió</span>
+          </span>
+        </div>
+      </section>
 
-        {error && <p className="error">{error}</p>}
+      <Segmentado
+        valor={tab}
+        onCambiar={(t) => setParams({ tab: t }, { replace: true })}
+        opciones={[
+          { valor: 'movimientos', etiqueta: 'Movimientos' },
+          { valor: 'cuotas', etiqueta: 'Cuotas' },
+          { valor: 'compras', etiqueta: 'Compras' }
+        ]}
+      />
 
-        {loading ? (
-          <p>Cargando...</p>
+      {error && <ErrorCarga mensaje={error} onReintentar={recargar} />}
+
+      {tab === 'cuotas' && <CuotasMensuales />}
+      {tab === 'compras' && <ListasCompras eventos={eventos} />}
+
+      {tab === 'movimientos' &&
+        (cargando ? (
+          <Esqueleto filas={4} alto={56} />
         ) : movimientos.length === 0 ? (
-          <p className="vacio">Todavía no hay movimientos cargados.</p>
+          <Vacio icono={Receipt} titulo="Sin movimientos">
+            Registrá ingresos (cuotas) y gastos (meriendas, libros…).
+          </Vacio>
         ) : (
-          Object.entries(movimientosPorMes)
-            .sort((a, b) => (a[0] < b[0] ? 1 : -1))
-            .map(([mesClave, lista]) => (
-              <div key={mesClave} className="card">
-                <h2 className="mes-titulo">{formatoMes(mesClave + '-01')}</h2>
-                <ul className="lista">
+          Object.entries(porMes)
+            .sort(([a], [b]) => b.localeCompare(a))
+            .map(([clave, lista]) => {
+            const neto = lista.reduce((a, m) => a + signo(m), 0)
+            return (
+              <section key={clave} className="tarjeta tarjeta-lista">
+                <div className="lista-titulo">
+                  <span>{nombreMes(clave + '-01')}</span>
+                  <span className={neto >= 0 ? 'positivo' : 'negativo'}>
+                    {neto >= 0 ? '+' : ''}
+                    {dinero(neto)}
+                  </span>
+                </div>
+                <ul className="movimientos">
                   {lista.map((m) => (
-                    <li key={m.id} className="movimiento-item">
-                      {editandoId === m.id ? (
-                        <form onSubmit={guardarEdicion} className="form-inline form-editar-movimiento">
-                          <select value={editTipo} onChange={(e) => setEditTipo(e.target.value)}>
-                            <option value="ingreso">Ingreso</option>
-                            <option value="egreso">Egreso</option>
-                          </select>
-                          <input
-                            type="text"
-                            value={editDescripcion}
-                            onChange={(e) => setEditDescripcion(e.target.value)}
-                            required
-                          />
-                          <input
-                            type="text"
-                            placeholder="Categoría"
-                            value={editCategoria}
-                            onChange={(e) => setEditCategoria(e.target.value)}
-                          />
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            value={editMonto}
-                            onChange={(e) => setEditMonto(e.target.value)}
-                            required
-                          />
-                          <input
-                            type="date"
-                            value={editFecha}
-                            onChange={(e) => setEditFecha(e.target.value)}
-                            required
-                          />
-                          <select value={editEventoId} onChange={(e) => setEditEventoId(e.target.value)}>
-                            <option value="">Sin evento asociado</option>
-                            {eventos.map((ev) => (
-                              <option key={ev.id} value={ev.id}>
-                                {ev.titulo}
-                              </option>
-                            ))}
-                          </select>
-                          <button type="submit">Guardar</button>
-                          <button type="button" onClick={cancelarEdicion}><X size={14} /></button>
-                        </form>
-                      ) : (
-                        <>
-                          <span className={m.tipo === 'ingreso' ? 'verde' : 'rojo'}>
-                            {m.tipo === 'ingreso' ? '+' : '−'}${Number(m.monto).toFixed(2)}
+                    <li key={m.id}>
+                      <button
+                        className="movimiento"
+                        onClick={() => (puedeEditar ? setForm({ ...m, categoria: m.categoria ?? '', evento_id: m.evento_id ?? '', monto: String(m.monto) }) : m.ticket_url && abrirTicket(m.ticket_url))}
+                        disabled={!puedeEditar && !m.ticket_url}
+                      >
+                        <span className={`movimiento-icono ${m.tipo}`}>{m.tipo === 'ingreso' ? <TrendingUp size={16} /> : <TrendingDown size={16} />}</span>
+                        <span className="fila-texto">
+                          <strong>{m.descripcion}</strong>
+                          <span className="texto-suave texto-chico">
+                            {fechaCorta(m.fecha)}
+                            {m.categoria && ` · ${m.categoria}`}
+                            {m.eventos && ` · ${m.eventos.titulo}`}
+                            {m.ticket_url && ' · 🧾'}
                           </span>
-                          <span> — {m.descripcion}</span>
-                          {m.categoria && <span className="badge">{m.categoria}</span>}
-                          {m.eventos && <span className="badge">{m.eventos.titulo}</span>}
-                          {m.ticket_url && (
-                            <a href={m.ticket_url} target="_blank" rel="noreferrer" className="btn-link">
-                              Ver ticket
-                            </a>
-                          )}
-                          <span className="fecha-movimiento">
-                            {new Date(m.fecha + 'T00:00:00').toLocaleDateString('es-AR')}
-                          </span>
-                          {puedeEditar && (
-                            <button type="button" className="btn-icono" onClick={() => empezarEdicion(m)}>
-                              <Pencil size={14} />
-                            </button>
-                          )}
-                          {puedeEliminar && (
-                            <button type="button" className="btn-icono" onClick={() => eliminarMovimiento(m.id)}>
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </>
-                      )}
+                        </span>
+                        <span className={`movimiento-monto ${m.tipo === 'ingreso' ? 'positivo' : 'negativo'}`}>
+                          {m.tipo === 'ingreso' ? '+' : '−'}
+                          {dinero(m.monto)}
+                        </span>
+                      </button>
                     </li>
                   ))}
                 </ul>
-              </div>
-            ))
-        )}
+              </section>
+            )
+          })
+        ))}
 
-        <ListasCompras eventos={eventos} />
-      </div>
-    </Layout>
+      <Hoja abierta={!!form} onCerrar={() => { setForm(null); setTicket(null) }} titulo={form?.id ? 'Editar movimiento' : 'Nuevo movimiento'}>
+        {form && (
+          <form className="form" onSubmit={guardar}>
+            <Segmentado
+              valor={form.tipo}
+              onCambiar={(tipo) => setForm({ ...form, tipo })}
+              opciones={[
+                { valor: 'egreso', etiqueta: 'Gasto' },
+                { valor: 'ingreso', etiqueta: 'Ingreso' }
+              ]}
+            />
+            <Campo etiqueta="Monto">
+              <input inputMode="decimal" value={form.monto} onChange={(e) => setForm({ ...form, monto: e.target.value.replace(/[^\d.,]/g, '') })} required placeholder="0" className="input-monto" />
+            </Campo>
+            <Campo etiqueta="Descripción">
+              <input value={form.descripcion} onChange={(e) => setForm({ ...form, descripcion: e.target.value })} required maxLength={200} placeholder={form.tipo === 'ingreso' ? 'Cuotas de diciembre' : 'Merienda de la juntada'} />
+            </Campo>
+            <div className="dos-columnas">
+              <Campo etiqueta="Fecha">
+                <input type="date" value={form.fecha} onChange={(e) => setForm({ ...form, fecha: e.target.value })} required />
+              </Campo>
+              <Campo etiqueta="Categoría">
+                <input value={form.categoria} onChange={(e) => setForm({ ...form, categoria: e.target.value })} placeholder="comida, libro…" maxLength={60} />
+              </Campo>
+            </div>
+            <Campo etiqueta="Evento (opcional)">
+              <select value={form.evento_id} onChange={(e) => setForm({ ...form, evento_id: e.target.value })}>
+                <option value="">Ninguno</option>
+                {eventos.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.titulo}
+                  </option>
+                ))}
+              </select>
+            </Campo>
+            <SelectorFoto archivo={ticket} onCambiar={setTicket} etiqueta="Adjuntar ticket o recibo" />
+            {form.ticket_url && !ticket && (
+              <button type="button" className="btn-texto" onClick={() => abrirTicket(form.ticket_url)}>
+                <ImageIcon size={14} /> Ver ticket guardado
+              </button>
+            )}
+            <button className="btn btn-primario btn-grande" disabled={guardando}>
+              {guardando ? 'Guardando…' : form.id ? 'Guardar cambios' : 'Registrar'}
+            </button>
+            {form.id && puedeEliminar && (
+              <button type="button" className="btn btn-peligro-suave" onClick={eliminar}>
+                <Trash2 size={16} /> Eliminar movimiento
+              </button>
+            )}
+          </form>
+        )}
+      </Hoja>
+
+      <Hoja abierta={!!verTicket} onCerrar={() => setVerTicket(null)} titulo="Ticket">
+        {verTicket?.url ? <img src={verTicket.url} alt="Ticket" className="ticket-imagen" /> : <Esqueleto filas={1} alto={300} />}
+      </Hoja>
+    </div>
   )
 }
